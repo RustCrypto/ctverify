@@ -1,9 +1,13 @@
 [package]
 name = "ctverify"
 version = "0.0.0"
-description = "Constant-time verification for Rust with `cargo-checkct`"
+description = "Cargo subcommand for constant-time verification of Rust code with BINSEC"
 authors = ["RustCrypto Developers"]
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/RustCrypto/ctverify"
+categories = ["cryptography", "development-tools::cargo-plugins"]
+keywords = ["binsec", "checkct", "constant-time", "verification"]
+readme = "README.md"
 edition = "2024"
 rust-version = "1.85"
+exclude = [".github", ".gitignore", "action.yml"]
