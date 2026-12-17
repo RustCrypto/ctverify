@@ -1,3 +1,7 @@
+//! Forward `cargo ctverify` commands to `cargo-checkct`.
+
+#![forbid(unsafe_code)]
+
 use std::{env, io, process};
 
 fn main() -> io::Result<()> {
