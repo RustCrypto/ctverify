@@ -1,0 +1,68 @@
+name: ctverify
+description: Check Rust code for constant-time behavior with cargo-checkct and BINSEC
+
+inputs:
+  directory:
+    description: Path to the library containing the checkct workspace
+    default: .
+  timeout:
+    description: BINSEC timeout in seconds per entry point
+    default: '120'
+  checks:
+    description: Comma-separated list of constant-time checks
+    default: control-flow,memory-access,dividend,divisor
+
+runs:
+  using: composite
+  steps:
+    - name: Identify the cargo-checkct build
+      id: build
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: |
+        revision=$(git ls-remote --exit-code https://github.com/RustCrypto/cargo-checkct refs/heads/main | cut -f1)
+        echo "key=ctverify-$ImageOS-$RUNNER_ARCH-$(rustc -V)-$revision" >> "$GITHUB_OUTPUT"
+
+    - name: Restore cargo-checkct dependencies and build artifacts
+      id: cache
+      uses: actions/cache/restore@main
+      with:
+        path: ${{ runner.temp }}/ctverify-cache
+        key: ${{ steps.build.outputs.key }}
+
+    # cargo-checkct caches the opam environment separately, keyed by BINSEC version.
+    - name: Set up BINSEC and cargo-checkct
+      uses: RustCrypto/cargo-checkct@main
+      env:
+        CARGO_HOME: ${{ runner.temp }}/ctverify-cache/cargo
+        CARGO_TARGET_DIR: ${{ runner.temp }}/ctverify-cache/target
+      with:
+        setup-only: 'true'
+        binsec-version: '0.11.3'
+
+    - name: Save cargo-checkct dependencies and build artifacts
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@main
+      with:
+        path: ${{ runner.temp }}/ctverify-cache
+        key: ${{ steps.cache.outputs.cache-primary-key }}
+
+    - name: Install ctverify
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      run: |
+        cargo install --locked --path . --root "$RUNNER_TEMP/ctverify"
+        echo "$RUNNER_TEMP/ctverify/bin" >> "$GITHUB_PATH"
+
+    - name: Install the driver toolchain
+      shell: bash
+      working-directory: ${{ inputs.directory }}/checkct
+      run: rustup toolchain install
+
+    - name: Run ctverify
+      shell: bash
+      env:
+        DIRECTORY: ${{ inputs.directory }}
+        TIMEOUT: ${{ inputs.timeout }}
+        CHECKS: ${{ inputs.checks }}
+      run: cargo ctverify run --dir "$DIRECTORY" --timeout "$TIMEOUT" --checks "$CHECKS"
