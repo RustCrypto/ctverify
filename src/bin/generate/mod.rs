@@ -1,4 +1,4 @@
-//! Generate a temporary workspace for a single `checkct/driver.rs`.
+//! Generate a temporary workspace for a single `ctverify/driver.rs`.
 
 use std::{
     env,
@@ -30,8 +30,8 @@ pub(super) fn run(mut args: Vec<OsString>) -> io::Result<ExitStatus> {
     let Some((dir, range)) = directory(&args) else {
         return backend.args(args).status();
     };
-    let checks = dir.join("checkct");
-    if checks.join("Cargo.toml").try_exists()? || !checks.join("driver.rs").try_exists()? {
+    let checks = dir.join("ctverify");
+    if dir.join("checkct/Cargo.toml").try_exists()? || !checks.join("driver.rs").try_exists()? {
         return backend.args(args).status();
     }
 
