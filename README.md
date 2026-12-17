@@ -11,11 +11,12 @@ Wasmcop support is planned.
 
 ## Usage
 
-Follow the [upstream installation instructions] for BINSEC and `cargo-checkct`,
-then install `ctverify` with Cargo.
+Install [BINSEC and its dependencies], then install RustCrypto's fork of
+[`cargo-checkct`] and `ctverify` with Cargo.
 
 ```sh
-cargo install --locked --git https://github.com/RustCrypto/ctverify
+cargo install --locked --git https://github.com/RustCrypto/cargo-checkct cargo-checkct
+cargo install --locked ctverify
 ```
 
 From the root of a library with a `checkct/` workspace, run
@@ -26,6 +27,27 @@ cargo ctverify run
 
 For a new library, run `cargo ctverify init` first and add your checks to
 `checkct/driver/src/driver.rs`. See [`cargo-checkct`] for driver examples.
+
+## GitHub Actions
+
+For a library with a `checkct/` workspace, add this job to your workflow.
+The composite action installs the tools and runs `cargo ctverify run`.
+
+```yaml
+jobs:
+  checkct:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: RustCrypto/ctverify@master
+```
+
+The action caches BINSEC and the `cargo-checkct` build separately. The defaults
+are `checks: control-flow,memory-access,dividend,divisor` and `timeout: 120`
+seconds per entry point. For a crate in a subdirectory, set `directory` to
+the path containing `checkct/`.
 
 ## License
 
@@ -44,8 +66,8 @@ dual licensed as above, without any additional terms or conditions.
 [rustc-image]: https://img.shields.io/badge/rustc-1.85+-blue.svg
 
 [RustCrypto]: https://github.com/RustCrypto
-[`cargo-checkct`]: https://github.com/Ledger-Donjon/cargo-checkct
+[`cargo-checkct`]: https://github.com/RustCrypto/cargo-checkct
 [BINSEC]: https://binsec.github.io/
-[upstream installation instructions]: https://github.com/Ledger-Donjon/cargo-checkct#install
+[BINSEC and its dependencies]: https://github.com/RustCrypto/cargo-checkct#install
 [Apache License, Version 2.0]: https://www.apache.org/licenses/LICENSE-2.0
 [MIT license]: https://opensource.org/license/mit

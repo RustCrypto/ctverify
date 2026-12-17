@@ -13,11 +13,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo install --locked --git https://github.com/Ledger-Donjon/cargo-checkct cargo-checkct
-      - run: cargo install --locked --path .
+      - name: Check out the cmov drivers
+        uses: actions/checkout@v7
+        with:
+          repository: RustCrypto/utils
+          ref: master
+          path: utils
+          persist-credentials: false
+      - uses: ./
+        with:
+          directory: utils/cmov
       - run: cargo ctverify run --help
