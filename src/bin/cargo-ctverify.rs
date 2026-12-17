@@ -1,6 +1,8 @@
-//! Forward `cargo ctverify` commands to `cargo-checkct`.
+//! Run handwritten checks using the installed `cargo-checkct` templates.
 
 #![forbid(unsafe_code)]
+
+mod generate;
 
 use std::{env, io, process};
 
@@ -11,6 +13,6 @@ fn main() -> io::Result<()> {
         args.next();
     }
 
-    let status = process::Command::new("cargo-checkct").args(args).status()?;
+    let status = generate::run(args.collect())?;
     process::exit(status.code().unwrap_or(1))
 }
