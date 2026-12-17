@@ -35,7 +35,7 @@ The composite action installs the tools and runs `cargo ctverify run`.
 
 ```yaml
 jobs:
-  checkct:
+  ctverify:
     runs-on: ubuntu-latest
     permissions:
       contents: read
