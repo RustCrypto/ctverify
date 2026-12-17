@@ -21,11 +21,11 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - name: Check out the cmov drivers
+      - name: Check out cmov with a persistent cargo-checkct workspace
         uses: actions/checkout@v7
         with:
           repository: RustCrypto/utils
-          ref: master
+          ref: 5d39a06558fec48de10b0bf5b82bccbd5ef3357f
           path: utils
           persist-credentials: false
       - uses: ./
@@ -35,5 +35,5 @@ jobs:
       - name: Test a standalone cmov driver
         run: |
           mv utils/cmov/checkct "$RUNNER_TEMP/cmov-checkct"
-          cp -R tests/fixtures/checkct utils/cmov/
+          cp -R tests/fixtures/ctverify utils/cmov/
           cargo ctverify run --dir utils/cmov --timeout 120

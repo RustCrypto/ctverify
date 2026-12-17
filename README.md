@@ -19,7 +19,7 @@ cargo install --locked --git https://github.com/RustCrypto/cargo-checkct cargo-c
 cargo install --locked ctverify
 ```
 
-Put your checks in [`checkct/driver.rs`](tests/fixtures/checkct/driver.rs) and
+Put your checks in [`ctverify/driver.rs`](tests/fixtures/ctverify/driver.rs) and
 run this from the library root.
 
 ```sh
@@ -27,9 +27,9 @@ cargo ctverify run
 ```
 
 `ctverify` uses `cargo-checkct init` to generate a temporary workspace under
-`checkct/target/` with the library's default features. Put submodules in
-`checkct/driver/`. You can supply your own `checkct/.cargo/config.toml` and
-`checkct/rust-toolchain.toml`.
+`ctverify/target/` with the library's default features. Put submodules in
+`ctverify/driver/`. You can supply your own `ctverify/.cargo/config.toml` and
+`ctverify/rust-toolchain.toml`.
 
 An existing `checkct/Cargo.toml` takes precedence. Use `cargo ctverify init`
 to create a persistent workspace for multiple drivers or custom dependencies.
@@ -52,7 +52,7 @@ jobs:
 The action caches BINSEC and the `cargo-checkct` build separately. The defaults
 are `checks: control-flow,memory-access,dividend,divisor` and `timeout: 120`
 seconds per entry point. For a crate in a subdirectory, set `directory` to
-the path containing `checkct/`.
+the library root.
 
 ## License
 
