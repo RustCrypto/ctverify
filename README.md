@@ -19,18 +19,23 @@ cargo install --locked --git https://github.com/RustCrypto/cargo-checkct cargo-c
 cargo install --locked ctverify
 ```
 
-From the root of a library with a `checkct/` workspace, run
+Put your checks in [`checkct/driver.rs`](tests/fixtures/checkct/driver.rs) and
+run this from the library root.
 
 ```sh
 cargo ctverify run
 ```
 
-For a new library, run `cargo ctverify init` first and add your checks to
-`checkct/driver/src/driver.rs`. See [`cargo-checkct`] for driver examples.
+`ctverify` uses `cargo-checkct init` to generate a temporary workspace under
+`checkct/target/` with the library's default features. Put submodules in
+`checkct/driver/`. You can supply your own `checkct/.cargo/config.toml` and
+`checkct/rust-toolchain.toml`.
+
+An existing `checkct/Cargo.toml` takes precedence. Use `cargo ctverify init`
+to create a persistent workspace for multiple drivers or custom dependencies.
 
 ## GitHub Actions
 
-For a library with a `checkct/` workspace, add this job to your workflow.
 The composite action installs the tools and runs `cargo ctverify run`.
 
 ```yaml

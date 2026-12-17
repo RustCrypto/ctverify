@@ -3,7 +3,7 @@ description: Check Rust code for constant-time behavior with cargo-checkct and B
 
 inputs:
   directory:
-    description: Path to the library containing the checkct workspace
+    description: Path to the library containing checkct/
     default: .
   timeout:
     description: BINSEC timeout in seconds per entry point
@@ -54,10 +54,13 @@ runs:
         cargo install --locked --path . --root "$RUNNER_TEMP/ctverify"
         echo "$RUNNER_TEMP/ctverify/bin" >> "$GITHUB_PATH"
 
-    - name: Install the driver toolchain
+    - name: Install the driver toolchain if pinned
       shell: bash
       working-directory: ${{ inputs.directory }}/checkct
-      run: rustup toolchain install
+      run: |
+        if [[ -f rust-toolchain.toml || -f rust-toolchain ]]; then
+          rustup toolchain install
+        fi
 
     - name: Run ctverify
       shell: bash

@@ -32,3 +32,8 @@ jobs:
         with:
           directory: utils/cmov
       - run: cargo ctverify run --help
+      - name: Test a standalone cmov driver
+        run: |
+          mv utils/cmov/checkct "$RUNNER_TEMP/cmov-checkct"
+          cp -R tests/fixtures/checkct utils/cmov/
+          cargo ctverify run --dir utils/cmov --timeout 120
