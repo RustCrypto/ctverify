@@ -11,10 +11,19 @@ fn exercise(backend: &str, diagnostic: &str) {
     fs::create_dir(dir.join("ctverify")).unwrap();
     fs::write(
         dir.join("Cargo.toml"),
-        "[package]\nname = 'sample'\nversion = '0.0.0'\nedition = '2024'\n",
+        "[package]\nname = 'sample'\nversion = '0.0.0'\nedition = '2024'\n[features]\ndefault = []\n",
     )
     .unwrap();
-    fs::write(dir.join("src/lib.rs"), "#![no_std]").unwrap();
+    fs::write(
+        dir.join("src/lib.rs"),
+        r#"#![no_std]
+        #[cfg(feature = "default")]
+        pub fn add(x: u8, y: u8) -> u8 { x.wrapping_add(y) }
+        #[cfg(not(feature = "default"))]
+        pub fn invert(x: u8) -> u8 { !x }
+        "#,
+    )
+    .unwrap();
     let run = |source: &str| {
         fs::write(dir.join("ctverify/driver.rs"), source).unwrap();
         Command::new(env!("CARGO_BIN_EXE_cargo-ctverify"))
@@ -25,8 +34,25 @@ fn exercise(backend: &str, diagnostic: &str) {
             .unwrap()
     };
 
+    // Each driver can only compile with its own feature selection.
+    fs::write(
+        dir.join("ctverify/config.toml"),
+        r#"[build.bare]
+        driver = "bare.rs"
+        default-features = false
+        driver-opt-level = 0
+        [build.release]
+        "#,
+    )
+    .unwrap();
+    fs::write(
+        dir.join("ctverify/bare.rs"),
+        "ctverify::check! { fn invert(secret x: u8) -> u8 { sample::invert(x) } }",
+    )
+    .unwrap();
     let pass =
-        run("ctverify::check! { fn add(secret x: u8, public y: u8) -> u8 { x.wrapping_add(y) } }");
+        run("ctverify::check! { fn add(secret x: u8, public y: u8) -> u8 { sample::add(x, y) } }");
+    fs::remove_file(dir.join("ctverify/config.toml")).unwrap();
     let fail = run(r#"
         #[inline(never)]
         fn extra(x: u8) { core::hint::black_box(x); }
@@ -40,6 +66,11 @@ fn exercise(backend: &str, diagnostic: &str) {
     "#);
     fs::remove_dir_all(dir).unwrap();
     assert!(pass.status.success(), "{pass:?}");
+    let log = String::from_utf8_lossy(&pass.stderr);
+    assert!(
+        log.contains("ctverify: bare ") && log.contains("ctverify: release "),
+        "{log}"
+    );
     assert!(!fail.status.success(), "{fail:?}");
     assert!(
         [fail.stdout, fail.stderr]

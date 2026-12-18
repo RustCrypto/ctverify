@@ -34,7 +34,7 @@ cargo ctverify run
 `ctverify/rust-toolchain.toml`.
 
 An existing `checkct/Cargo.toml` takes precedence. Use `cargo ctverify init`
-to create a persistent workspace for multiple drivers or custom dependencies.
+to create a persistent workspace for custom dependencies.
 For a manual `no_std` driver, set `default-features = false` on the `ctverify`
 dependency to use just the macros.
 
@@ -66,6 +66,24 @@ keep Cargo's defaults and environment overrides.
 `targets` replaces the generated target list. Move `build.target` out of
 your Cargo config when using it.
 Target flags append to the generated flags, preserving the linker settings.
+
+To test an unoptimized caller while keeping the library optimized, put
+that check in `ctverify/nlimbs.rs` and give it a separate build.
+
+```toml
+default-features = false
+
+[build.release]
+
+[build.nlimbs]
+driver = "nlimbs.rs"
+driver-opt-level = 0
+```
+
+`driver` names a Rust file beside `config.toml` (default `driver.rs`).
+`driver-opt-level` overrides the generated driver package with a single
+optimization level. `default-features` controls the library under test
+and defaults to `true`. All three settings work with every backend.
 
 ## Wasmcop (experimental)
 

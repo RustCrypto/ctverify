@@ -6,10 +6,13 @@ use toml::{Table, Value};
 #[derive(Clone, Default)]
 pub(super) struct Build {
     pub name: String,
+    pub driver: String,
+    pub default_features: bool,
     pub targets: Option<Vec<String>>,
     pub opt_levels: Vec<Option<String>>,
     pub overflow_checks: Vec<Option<bool>>,
-    pub cargo_config: Option<String>,
+    driver_opt_level: Option<Value>,
+    cargo_config: Table,
     flags: BTreeMap<String, Vec<String>>,
 }
 
@@ -64,7 +67,7 @@ pub(super) fn prepare(checks: &Path, generated: &Path, builds: &mut [Build]) -> 
         .parse::<Table>()
         .map_err(invalid)?;
     for build in builds {
-        build.cargo_config = Some(build.render(&template)?);
+        build.cargo_config = build.render(&template)?;
     }
     Ok(())
 }
@@ -75,6 +78,8 @@ pub(super) fn parse(text: &str, selected: Option<&str>) -> io::Result<Vec<Build>
     // An omitted profile setting runs once with Cargo's inherited value.
     let mut defaults = Build {
         name: "default".into(),
+        driver: "driver.rs".into(),
+        default_features: true,
         opt_levels: vec![None],
         overflow_checks: vec![None],
         ..Build::default()
@@ -117,6 +122,14 @@ pub(super) fn parse(text: &str, selected: Option<&str>) -> io::Result<Vec<Build>
     Ok(builds)
 }
 
+fn opt_level(value: &Value) -> Option<String> {
+    match value {
+        Value::Integer(n @ 0..=3) => Some(n.to_string()),
+        Value::String(s) if s == "s" || s == "z" => Some(s.clone()),
+        _ => None,
+    }
+}
+
 /// Accept one value or a nonempty list, preserving the requested order.
 fn choices<T: PartialEq>(
     key: &str,
@@ -143,6 +156,18 @@ fn choices<T: PartialEq>(
 }
 
 impl Build {
+    /// Apply the package override to the selected driver only. Sampling
+    /// backends start from an empty table without BINSEC's linker settings.
+    pub fn cargo_config(&self) -> io::Result<String> {
+        let mut config = self.cargo_config.clone();
+        if let Some(level) = &self.driver_opt_level {
+            let release = table(table(&mut config, "profile")?, "release")?;
+            let driver = table(table(release, "package")?, "driver")?;
+            driver.insert("opt-level".into(), level.clone());
+        }
+        toml::to_string(&config).map_err(invalid)
+    }
+
     /// Sampled backends select their own target. Never pass an unrelated
     /// target's flags to its compiler or to host build scripts.
     pub fn flags_for(&self, target: &str) -> Option<&[String]> {
@@ -166,12 +191,29 @@ impl Build {
         }
         for (key, value) in settings {
             match key.as_str() {
+                "driver" => {
+                    let name = value
+                        .as_str()
+                        .ok_or_else(|| invalid("expected a driver filename"))?;
+                    // All drivers live beside config.toml and share the driver/ modules.
+                    if name.contains(['/', '\\', ':'])
+                        || Path::new(name).extension().is_none_or(|ext| ext != "rs")
+                    {
+                        return Err(invalid("expected a .rs filename in the ctverify directory"));
+                    }
+                    self.driver = name.into();
+                }
+                "default-features" => {
+                    self.default_features = value
+                        .as_bool()
+                        .ok_or_else(|| invalid("expected a boolean for default-features"))?;
+                }
+                "driver-opt-level" => {
+                    opt_level(&value).ok_or_else(|| invalid("invalid driver-opt-level"))?;
+                    self.driver_opt_level = Some(value);
+                }
                 "opt-level" => {
-                    self.opt_levels = choices(&key, value, |v| match v {
-                        Value::Integer(n @ 0..=3) => Some(n.to_string()),
-                        Value::String(s) if s == "s" || s == "z" => Some(s),
-                        _ => None,
-                    })?;
+                    self.opt_levels = choices(&key, value, |v| opt_level(&v))?;
                 }
                 "overflow-checks" => {
                     self.overflow_checks = if value.as_str() == Some("both") {
@@ -210,7 +252,7 @@ impl Build {
 
     /// Render each build from the same unmodified template. Cargo concatenates
     /// arrays in nested configs, so replace build.target in the template itself.
-    fn render(&self, template: &Table) -> io::Result<String> {
+    fn render(&self, template: &Table) -> io::Result<Table> {
         let mut config = template.clone();
         let build = table(&mut config, "build")?;
         if let Some(targets) = &self.targets {
@@ -235,7 +277,7 @@ impl Build {
                 .ok_or_else(|| invalid("expected a rustflags array"))?
                 .extend(flags.iter().cloned().map(Value::String));
         }
-        toml::to_string(&config).map_err(invalid)
+        Ok(config)
     }
 }
 
@@ -250,6 +292,33 @@ fn table<'a>(parent: &'a mut Table, key: &str) -> io::Result<&'a mut Table> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn select_driver_and_override_only_its_profile() {
+        let text = r#"
+            default-features = false
+            opt-level = 3
+            [build.release]
+            [build.caller]
+            driver = "caller.rs"
+            driver-opt-level = 0
+            default-features = true
+        "#;
+        let caller = parse(text, Some("caller")).unwrap().remove(0);
+        assert_eq!(caller.driver, "caller.rs");
+        assert!(caller.default_features);
+        assert_eq!(caller.opt_levels, [Some("3".into())]);
+        let config = caller.cargo_config().unwrap().parse::<Table>().unwrap();
+        assert_eq!(
+            config["profile"]["release"]["package"]["driver"]["opt-level"].as_integer(),
+            Some(0)
+        );
+
+        let release = parse(text, Some("release")).unwrap().remove(0);
+        assert_eq!(release.driver, "driver.rs");
+        assert!(!release.default_features);
+        assert!(release.cargo_config().unwrap().is_empty());
+    }
 
     #[test]
     fn both_runs_unchecked_then_checked() {
@@ -309,8 +378,6 @@ mod tests {
             parse(text, Some(name)).unwrap()[0]
                 .render(&template)
                 .unwrap()
-                .parse::<Table>()
-                .unwrap()
         };
         let simd = render("simd");
         assert_eq!(simd["build"]["target"], Value::from(vec!["x86"]));
@@ -331,10 +398,7 @@ mod tests {
         let default = parse("", None).unwrap().remove(0);
         assert_eq!(default.opt_levels, [None]);
         assert_eq!(default.overflow_checks, [None]);
-        assert_eq!(
-            default.render(&template).unwrap().parse::<Table>().unwrap(),
-            template
-        );
+        assert_eq!(default.render(&template).unwrap(), template);
         let bad = parse("target.unknown.rustflags = ['-C']", None).unwrap();
         assert!(bad[0].render(&template).is_err());
     }
@@ -345,6 +409,13 @@ mod tests {
             "target-list = ['arm']",
             "targets = []",
             "targets = ['a', 'a']",
+            "driver = '../driver.rs'",
+            "driver = '/driver.rs'",
+            "driver = 'C:\\driver.rs'",
+            "driver = 'config.toml'",
+            "default-features = 'false'",
+            "driver-opt-level = [0, 3]",
+            "driver-opt-level = 4",
             "opt-level = 4",
             "opt-level = 'fast'",
             "opt-level = [0, 0]",
