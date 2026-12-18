@@ -1,6 +1,6 @@
 //! Build and run a standalone driver on concrete inputs.
 
-use super::{Workspace, config, directory, generate, take_build, wasmcop};
+use super::{Workspace, callgrind, config, directory, generate, take_build, wasmcop};
 use std::{
     ffi::OsString,
     fs, io,
@@ -9,6 +9,7 @@ use std::{
 
 pub(super) enum Backend {
     Wasmcop,
+    Callgrind,
 }
 
 pub(super) fn run(mut args: Vec<OsString>, backend: Backend) -> io::Result<ExitStatus> {
@@ -43,12 +44,21 @@ pub(super) fn run(mut args: Vec<OsString>, backend: Backend) -> io::Result<ExitS
     let workspace = Workspace(root);
     generate(&workspace.0, &dir, &checks, None)?;
     let generated = workspace.0.join("checkct");
+    let host;
     let (triple, main, attribute) = match backend {
         Backend::Wasmcop => (
             "wasm32-unknown-unknown",
             include_str!("../../../templates/wasmcop.rs"),
             include_str!("../../../templates/wasmcop_attr.rs"),
         ),
+        Backend::Callgrind => {
+            host = callgrind::host(&generated)?;
+            (
+                host.as_str(),
+                include_str!("../../../templates/callgrind.rs"),
+                include_str!("../../../templates/callgrind_attr.rs"),
+            )
+        }
     };
     fs::write(generated.join("driver/src/main.rs"), main)?;
     fs::write(
@@ -88,6 +98,12 @@ pub(super) fn run(mut args: Vec<OsString>, backend: Backend) -> io::Result<ExitS
                     cargo.env("CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS", mode.to_string());
                     label.push_str(&format!(" overflow-checks={mode}"));
                 }
+                if matches!(backend, Backend::Callgrind) {
+                    // Use libtest to enumerate and run each check in isolation.
+                    cargo
+                        .env("CARGO_PROFILE_RELEASE_PANIC", "unwind")
+                        .args(["--", "--test"]);
+                }
                 eprintln!("ctverify: {label}");
                 let status = cargo.status()?;
                 if !status.success() {
@@ -95,6 +111,7 @@ pub(super) fn run(mut args: Vec<OsString>, backend: Backend) -> io::Result<ExitS
                 }
                 match backend {
                     Backend::Wasmcop => wasmcop::check(&release.join("driver.wasm"))?,
+                    Backend::Callgrind => callgrind::check(&release)?,
                 }
             }
         }
