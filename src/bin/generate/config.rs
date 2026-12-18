@@ -28,7 +28,7 @@ pub(super) fn load(checks: &Path, selected: Option<&str>) -> io::Result<Vec<Buil
 }
 
 /// Cargo reads parent configs automatically. Keep an existing full override
-/// intact, but allow a local [patch] to coexist with the backend defaults.
+/// intact, but allow a local `[patch]` to coexist with the backend defaults.
 pub(super) fn prepare(checks: &Path, generated: &Path, builds: &mut [Build]) -> io::Result<()> {
     let path = generated.join(".cargo/config.toml");
     for file in [".cargo/config", ".cargo/config.toml"] {
