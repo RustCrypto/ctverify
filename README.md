@@ -50,6 +50,7 @@ dependency to use just the macros.
 Optionally add `ctverify/config.toml` next to `driver.rs`.
 
 ```toml
+default = ["binsec", "wasmcop"]
 targets = ["thumbv6m-none-eabi", "x86_64-unknown-linux-gnu"]
 opt-level = [0, 3]
 overflow-checks = "both"
@@ -62,7 +63,11 @@ opt-level = 3
 target.x86_64-unknown-linux-gnu.rustflags = ["-C", "target-feature=+avx2"]
 ```
 
-Each named build inherits the top-level settings. Omit the build tables for
+Bare `cargo ctverify` runs the backends in `default` in order. Choose any
+combination of `binsec`, `wasmcop`, and `callgrind`. An empty or omitted list
+shows help. Explicit commands and the GitHub Action still run one backend.
+
+Each named build inherits the top-level build settings. Omit the build tables for
 a single build. `cargo ctverify run` runs all builds and every combination of
 release profile settings. Select one with `--build avx2` or `build: avx2` in CI.
 

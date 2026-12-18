@@ -231,6 +231,10 @@ fn standalone(checks: &Path) -> io::Result<bool> {
     Ok(checks.join("driver.rs").try_exists()? || checks.join("config.toml").try_exists()?)
 }
 
+pub(super) fn default_backends() -> io::Result<Vec<String>> {
+    Ok(config::read(Path::new("ctverify"), None)?.backends)
+}
+
 struct Driver {
     generated: PathBuf,
     library: PathBuf,
@@ -299,7 +303,13 @@ fn generate(
         .arg(root)
         // The temporary parent is not the library being verified.
         .stdout(Stdio::null())
-        .status()?;
+        .status()
+        .map_err(|err| {
+            io::Error::new(
+                err.kind(),
+                format!("could not run `cargo-checkct init`: {err}"),
+            )
+        })?;
     if !status.success() {
         return Err(io::Error::other("cargo-checkct init failed"));
     }
