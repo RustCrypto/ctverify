@@ -1,0 +1,56 @@
+//! Opt-in smoke tests with real tools. Run with `cargo test --test sampled -- --ignored`.
+
+#![cfg(feature = "cli")]
+
+use std::{env, fs, process::Command};
+
+fn exercise(backend: &str, diagnostic: &str) {
+    let dir = env::temp_dir().join(format!("ctverify-{backend}-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::create_dir(dir.join("src")).unwrap();
+    fs::create_dir(dir.join("ctverify")).unwrap();
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = 'sample'\nversion = '0.0.0'\nedition = '2024'\n",
+    )
+    .unwrap();
+    fs::write(dir.join("src/lib.rs"), "#![no_std]").unwrap();
+    let run = |source: &str| {
+        fs::write(dir.join("ctverify/driver.rs"), source).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_cargo-ctverify"))
+            .arg(backend)
+            .arg("--dir")
+            .arg(&dir)
+            .output()
+            .unwrap()
+    };
+
+    let pass =
+        run("ctverify::check! { fn add(secret x: u8, public y: u8) -> u8 { x.wrapping_add(y) } }");
+    let fail = run(r#"
+        #[inline(never)]
+        fn extra(x: u8) { core::hint::black_box(x); }
+
+        ctverify::check! {
+            fn branch(secret x: u8, public y: u8) -> u8 {
+                if x & 1 == 0 { extra(y); }
+                x
+            }
+        }
+    "#);
+    fs::remove_dir_all(dir).unwrap();
+    assert!(pass.status.success(), "{pass:?}");
+    assert!(!fail.status.success(), "{fail:?}");
+    assert!(
+        [fail.stdout, fail.stderr]
+            .iter()
+            .any(|out| String::from_utf8_lossy(out).contains(diagnostic)),
+        "missing {diagnostic}"
+    );
+}
+
+#[test]
+#[ignore = "requires cargo-checkct, wasm32-unknown-unknown, Wasmcop, and Valgrind"]
+fn wasmcop() {
+    exercise("wasmcop", "BRANCH");
+}

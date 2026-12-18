@@ -1,6 +1,8 @@
 //! Generate a temporary workspace for a single `ctverify/driver.rs`.
 
 mod config;
+mod sampled;
+mod wasmcop;
 
 use std::{
     env,
@@ -23,6 +25,9 @@ impl Drop for Workspace {
 
 /// Leave existing workspaces and all other subcommands to cargo-checkct.
 pub(super) fn run(mut args: Vec<OsString>) -> io::Result<ExitStatus> {
+    if args.first().is_some_and(|arg| arg == "wasmcop") {
+        return sampled::run(args, sampled::Backend::Wasmcop);
+    }
     let mut backend = Command::new("cargo-checkct");
     if !args.first().is_some_and(|arg| arg == "run") {
         return backend.args(args).status();
@@ -64,7 +69,7 @@ pub(super) fn run(mut args: Vec<OsString>) -> io::Result<ExitStatus> {
     let root = target.join(format!("ctverify-{}", process::id()));
     fs::create_dir(&root)?;
     let workspace = Workspace(root);
-    generate(&workspace.0, &dir, &checks, &mut builds)?;
+    generate(&workspace.0, &dir, &checks, Some(&mut builds))?;
     args.splice(
         range,
         ["--dir".into(), workspace.0.clone().into_os_string()],
@@ -178,7 +183,7 @@ fn generate(
     root: &Path,
     library: &Path,
     checks: &Path,
-    builds: &mut [config::Build],
+    builds: Option<&mut [config::Build]>,
 ) -> io::Result<()> {
     // `init` adds its parent crate to the driver. Make that the exact macro
     // library shipped with this CLI, even when running an unpublished revision.
@@ -199,8 +204,18 @@ fn generate(
     }
 
     let generated = root.join("checkct");
-    config::prepare(checks, &generated, builds)?;
-    if checks.join("rust-toolchain.toml").try_exists()?
+    let explicit_target = builds
+        .as_ref()
+        .is_none_or(|list| list.iter().any(|b| b.targets.is_some()));
+    let sampled = builds.is_none();
+    if let Some(builds) = builds {
+        config::prepare(checks, &generated, builds)?;
+    } else {
+        // The native linker flags and build-std settings belong to BINSEC.
+        fs::remove_file(generated.join(".cargo/config.toml"))?;
+    }
+    if sampled
+        || checks.join("rust-toolchain.toml").try_exists()?
         || checks.join("rust-toolchain").try_exists()?
     {
         fs::remove_file(generated.join("rust-toolchain.toml"))?;
@@ -214,7 +229,7 @@ fn generate(
 
     // Resolve dependencies with the same Cargo config and toolchain as the build.
     let mut cargo = Command::new("cargo");
-    if builds.iter().any(|b| b.targets.is_some()) {
+    if explicit_target {
         cargo.env_remove("CARGO_BUILD_TARGET");
     }
     let status = cargo
