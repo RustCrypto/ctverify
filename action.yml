@@ -1,7 +1,10 @@
 name: ctverify
-description: Check Rust code for constant-time behavior with cargo-checkct and BINSEC
+description: Check Rust code for constant-time behavior with BINSEC, Wasmcop, or Callgrind
 
 inputs:
+  backend:
+    description: Verification backend (binsec, wasmcop, or callgrind)
+    default: binsec
   directory:
     description: Path to the library under test
     default: .
@@ -12,43 +15,106 @@ inputs:
     description: BINSEC timeout in seconds per entry point
     default: '120'
   checks:
-    description: Comma-separated list of constant-time checks
+    description: Comma-separated list of BINSEC checks
     default: control-flow,memory-access,dividend,divisor
 
 runs:
   using: composite
   steps:
-    - name: Identify the cargo-checkct build
+    - name: Select backend and identify tool versions
       id: build
       shell: bash
       working-directory: ${{ github.action_path }}
+      env:
+        BACKEND: ${{ inputs.backend }}
       run: |
+        case "$BACKEND" in
+          binsec) prefix=ctverify ;;
+          wasmcop|callgrind) prefix=ctverify-cli ;;
+          *) echo "::error::Expected backend to be binsec, wasmcop, or callgrind"; exit 1 ;;
+        esac
         revision=$(git ls-remote --exit-code https://github.com/RustCrypto/cargo-checkct refs/heads/main | cut -f1)
-        echo "key=ctverify-$ImageOS-$RUNNER_ARCH-$(rustc -V)-$revision" >> "$GITHUB_OUTPUT"
+        platform="$ImageOS-$RUNNER_ARCH-$(rustc -V)"
+        {
+          echo "revision=$revision"
+          echo "key=$prefix-$platform-$revision"
+          echo "root=$RUNNER_TEMP/$prefix-cache"
+          echo "platform=$platform"
+          echo "wasmcop-version=0.1.0"
+        } >> "$GITHUB_OUTPUT"
 
-    - name: Restore cargo-checkct dependencies and build artifacts
+    - name: Restore cargo-checkct cache
       id: cache
       uses: actions/cache/restore@main
       with:
-        path: ${{ runner.temp }}/ctverify-cache
+        path: ${{ steps.build.outputs.root }}
         key: ${{ steps.build.outputs.key }}
 
     # cargo-checkct caches the opam environment separately, keyed by BINSEC version.
     - name: Set up BINSEC and cargo-checkct
+      if: inputs.backend == 'binsec'
       uses: RustCrypto/cargo-checkct@main
       env:
-        CARGO_HOME: ${{ runner.temp }}/ctverify-cache/cargo
-        CARGO_TARGET_DIR: ${{ runner.temp }}/ctverify-cache/target
+        CARGO_HOME: ${{ steps.build.outputs.root }}/cargo
+        CARGO_TARGET_DIR: ${{ steps.build.outputs.root }}/target
       with:
         setup-only: 'true'
         binsec-version: '0.11.3'
 
-    - name: Save cargo-checkct dependencies and build artifacts
+    # Both sampling backends need cargo-checkct init to generate the driver.
+    - name: Install cargo-checkct without BINSEC
+      if: inputs.backend != 'binsec' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      env:
+        ROOT: ${{ steps.build.outputs.root }}
+        REVISION: ${{ steps.build.outputs.revision }}
+      run: |
+        cargo install --locked --root "$ROOT" --git https://github.com/RustCrypto/cargo-checkct \
+          --rev "$REVISION" cargo-checkct
+
+    - name: Save cargo-checkct cache
       if: steps.cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@main
       with:
-        path: ${{ runner.temp }}/ctverify-cache
+        path: ${{ steps.build.outputs.root }}
         key: ${{ steps.cache.outputs.cache-primary-key }}
+
+    - name: Set up Valgrind
+      if: inputs.backend != 'binsec'
+      shell: bash
+      env:
+        ROOT: ${{ steps.build.outputs.root }}
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends valgrind libc6-dbg
+        echo "$ROOT/bin" >> "$GITHUB_PATH"
+
+    - name: Restore Wasmcop and its runner
+      if: inputs.backend == 'wasmcop'
+      id: wasmcop
+      uses: actions/cache/restore@main
+      with:
+        path: ${{ runner.temp }}/wasmcop/bin
+        key: ctverify-wasmcop-${{ steps.build.outputs.platform }}-${{ steps.build.outputs.wasmcop-version }}
+
+    - name: Install Wasmcop and its runner
+      if: inputs.backend == 'wasmcop' && steps.wasmcop.outputs.cache-hit != 'true'
+      shell: bash
+      working-directory: ${{ github.action_path }}
+      env:
+        CARGO_TARGET_DIR: ${{ runner.temp }}/wasmcop/target
+        VERSION: ${{ steps.build.outputs.wasmcop-version }}
+      run: |
+        cargo install --locked --root "$RUNNER_TEMP/wasmcop" --version "=$VERSION" \
+          --no-default-features wasmcop wasmcop-runner
+
+    - name: Save Wasmcop and its runner
+      if: inputs.backend == 'wasmcop' && steps.wasmcop.outputs.cache-hit != 'true'
+      uses: actions/cache/save@main
+      with:
+        path: ${{ runner.temp }}/wasmcop/bin
+        key: ${{ steps.wasmcop.outputs.cache-primary-key }}
 
     - name: Install ctverify
       shell: bash
@@ -57,28 +123,41 @@ runs:
         cargo install --locked --path . --root "$RUNNER_TEMP/ctverify"
         echo "$RUNNER_TEMP/ctverify/bin" >> "$GITHUB_PATH"
 
-    - name: Install the driver toolchain if pinned
+    - name: Set up the driver toolchain
       shell: bash
       working-directory: ${{ inputs.directory }}
+      env:
+        BACKEND: ${{ inputs.backend }}
       run: |
-        if [[ -f checkct/Cargo.toml ]]; then
+        if [[ "$BACKEND" == binsec && -f checkct/Cargo.toml ]]; then
           cd checkct
         else
           cd ctverify
         fi
+        # Match the toolchain lookup in the generated workspace.
+        unset RUSTUP_TOOLCHAIN
         if [[ -f rust-toolchain.toml || -f rust-toolchain ]]; then
           rustup toolchain install
+        fi
+        if [[ "$BACKEND" == wasmcop ]]; then
+          rustup target add wasm32-unknown-unknown
+          echo "$RUNNER_TEMP/wasmcop/bin" >> "$GITHUB_PATH"
         fi
 
     - name: Run ctverify
       shell: bash
       env:
+        BACKEND: ${{ inputs.backend }}
         DIRECTORY: ${{ inputs.directory }}
         BUILD: ${{ inputs.build }}
         TIMEOUT: ${{ inputs.timeout }}
         CHECKS: ${{ inputs.checks }}
       run: |
-        args=(run --dir "$DIRECTORY" --timeout "$TIMEOUT" --checks "$CHECKS")
+        if [[ "$BACKEND" == binsec ]]; then
+          args=(run --dir "$DIRECTORY" --timeout "$TIMEOUT" --checks "$CHECKS")
+        else
+          args=("$BACKEND" --dir "$DIRECTORY")
+        fi
         if [[ -n "$BUILD" ]]; then
           args+=(--build "$BUILD")
         fi
