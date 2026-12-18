@@ -1,8 +1,11 @@
 # [RustCrypto]: ctverify
 
+[![crate][crate-image]][crate-link]
+[![Docs][docs-image]][docs-link]
 [![Build Status][build-image]][build-link]
 ![Apache2/MIT licensed][license-image]
 ![Rust Version][rustc-image]
+[![Project Chat][chat-image]][chat-link]
 
 `cargo ctverify` checks compiled Rust code for secret-dependent branches and
 memory accesses. This prototype forwards commands to [`cargo-checkct`], which
@@ -96,10 +99,16 @@ Unless you explicitly state otherwise, any contribution intentionally submitted
 for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
 dual licensed as above, without any additional terms or conditions.
 
+[crate-image]: https://img.shields.io/crates/v/ctverify?logo=rust
+[crate-link]: https://crates.io/crates/ctverify
+[docs-image]: https://docs.rs/ctverify/badge.svg
+[docs-link]: https://docs.rs/ctverify/
 [build-image]: https://github.com/RustCrypto/ctverify/actions/workflows/ctverify.yml/badge.svg?branch=master
 [build-link]: https://github.com/RustCrypto/ctverify/actions/workflows/ctverify.yml?query=branch:master
 [license-image]: https://img.shields.io/badge/license-Apache2.0/MIT-blue.svg
 [rustc-image]: https://img.shields.io/badge/rustc-1.85+-blue.svg
+[chat-image]: https://img.shields.io/badge/zulip-join_chat-blue.svg
+[chat-link]: https://rustcrypto.zulipchat.com/#narrow/stream/260052-utils
 
 [RustCrypto]: https://github.com/RustCrypto
 [`cargo-checkct`]: https://github.com/RustCrypto/cargo-checkct
