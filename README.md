@@ -105,6 +105,7 @@ cargo ctverify wasmcop
 ```
 
 This samples four inputs per check under Wasmer Cranelift and Singlepass.
+Use `-v` for raw output or `--color auto|always|never` as with `run`.
 Checks return `()` and use `black_box`, so Wasmcop can warn that no secret
 reached an output. Stock Valgrind skips variable-time instructions like division.
 

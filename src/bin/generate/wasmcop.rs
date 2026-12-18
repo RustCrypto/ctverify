@@ -37,7 +37,7 @@ fn calls(list: &str) -> io::Result<Vec<&str>> {
     Ok(calls)
 }
 
-pub(super) fn check(module: &Path) -> io::Result<()> {
+pub(super) fn check(module: &Path, display: &mut super::Output) -> io::Result<()> {
     let output = Command::new("wasmcop").arg("list").arg(module).output()?;
     if !output.status.success() {
         return Err(io::Error::other(format!(
@@ -66,7 +66,7 @@ pub(super) fn check(module: &Path) -> io::Result<()> {
         for call in &calls {
             cmd.arg("--call").arg(call);
         }
-        let status = cmd.status()?;
+        let status = display.wasmcop(&mut cmd, backend, &calls)?;
         if !status.success() {
             eprintln!("wasmcop {backend} failed ({status})");
             failed = true;

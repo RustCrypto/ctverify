@@ -27,6 +27,7 @@ fn exercise(backend: &str, diagnostic: &str) {
     let run = |source: &str| {
         fs::write(dir.join("ctverify/driver.rs"), source).unwrap();
         Command::new(env!("CARGO_BIN_EXE_cargo-ctverify"))
+            .env("CARGO_TERM_COLOR", "never")
             .arg(backend)
             .arg("--dir")
             .arg(&dir)
@@ -67,10 +68,19 @@ fn exercise(backend: &str, diagnostic: &str) {
     fs::remove_dir_all(dir).unwrap();
     assert!(pass.status.success(), "{pass:?}");
     let log = String::from_utf8_lossy(&pass.stderr);
-    assert!(
-        log.contains("ctverify: bare ") && log.contains("ctverify: release "),
-        "{log}"
-    );
+    let prefix = if backend == "wasmcop" {
+        "Verifying"
+    } else {
+        "ctverify:"
+    };
+    for build in ["bare", "release"] {
+        assert!(log.contains(&format!("{prefix} {build} ")), "{log}");
+    }
+    if backend == "wasmcop" {
+        let out = String::from_utf8_lossy(&pass.stdout);
+        assert_eq!(out.matches("test result: ok").count(), 4, "{out}");
+        assert!(out.contains("[cranelift] ... ok") && out.contains("[singlepass] ... ok"));
+    }
     assert!(!fail.status.success(), "{fail:?}");
     assert!(
         [fail.stdout, fail.stderr]

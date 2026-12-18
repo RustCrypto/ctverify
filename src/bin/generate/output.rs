@@ -1,4 +1,4 @@
-//! Render completed cargo-checkct jobs without interpreting BINSEC's diagnostics.
+//! Render verification results and retain full diagnostics for failures.
 
 use anstream::{AutoStream, ColorChoice};
 use anstyle::{AnsiColor, Style};
@@ -38,7 +38,7 @@ impl Output {
         })
     }
 
-    pub fn run(&mut self, cmd: &mut Command, label: Option<&str>) -> io::Result<ExitStatus> {
+    pub fn prepare(&self, cmd: &mut Command, label: Option<&str>) -> io::Result<()> {
         if let Some(label) = label {
             let mut err = AutoStream::new(io::stderr(), self.color);
             if self.verbose {
@@ -55,6 +55,11 @@ impl Output {
                 _ => "auto",
             },
         );
+        Ok(())
+    }
+
+    pub fn run(&mut self, cmd: &mut Command, label: Option<&str>) -> io::Result<ExitStatus> {
+        self.prepare(cmd, label)?;
         if self.verbose {
             return cmd.status();
         }
@@ -88,6 +93,52 @@ impl Output {
         Ok(status)
     }
 
+    pub fn wasmcop(
+        &mut self,
+        cmd: &mut Command,
+        backend: &str,
+        calls: &[&str],
+    ) -> io::Result<ExitStatus> {
+        if self.verbose {
+            return cmd.status();
+        }
+        // Wasmcop emits one report when the compiler finishes. Leave stderr live.
+        let report = cmd.stderr(Stdio::inherit()).output()?;
+        let mut out = AutoStream::new(io::stdout(), self.color);
+        if !report.status.success() {
+            writeln!(out, "test result: {RED}FAILED{RED:#} ({backend})")?;
+        } else if let Some((warning, notes)) = clean_report(&report.stdout, backend, calls) {
+            for call in calls {
+                let probe = call
+                    .trim_end_matches("()")
+                    .trim_start_matches("__ctverify_probe_");
+                // Different modules can export the same name.
+                let (id, name) = probe.split_once('_').unwrap_or(("?", probe));
+                writeln!(
+                    out,
+                    "test {name} [#{id}] [{backend}] ... {GREEN}ok{GREEN:#}"
+                )?;
+            }
+            if !warning.is_empty() {
+                writeln!(
+                    out,
+                    "{YELLOW}{warning}{YELLOW:#} (all {} checks)",
+                    calls.len()
+                )?;
+            }
+            write!(out, "{notes}")?;
+            writeln!(
+                out,
+                "\ntest result: {GREEN}ok{GREEN:#}. {} passed; 0 failed\n",
+                calls.len()
+            )?;
+            return Ok(report.status);
+        }
+        self.diagnostics
+            .push((Some(format!("Wasmcop {backend}")), report.stdout));
+        Ok(report.status)
+    }
+
     /// Keep diagnostics visible even if a later profile passes.
     pub fn finish(self) -> io::Result<()> {
         let mut out = io::stdout().lock();
@@ -99,6 +150,39 @@ impl Output {
         }
         Ok(())
     }
+}
+
+/// Only condense complete, clean reports. Fold an identical warning across
+/// all probes, preserving the list of unchecked instructions and other notes.
+fn clean_report<'a>(log: &'a [u8], backend: &str, calls: &[&str]) -> Option<(&'a str, &'a str)> {
+    let mut text = std::str::from_utf8(log).ok()?;
+    let prefix = format!("  {backend}: warning: ");
+    let mut common = None;
+    for call in calls {
+        let (block, rest) = text.split_once("\n\n")?;
+        text = rest;
+        let (name, details) = block.split_once('\n')?;
+        if name != call.strip_suffix("()")? {
+            return None;
+        }
+        let (result, warning) = details.split_once('\n').unwrap_or((details, ""));
+        if result != "  no findings" || warning.contains('\n') {
+            return None;
+        }
+        if !warning.is_empty() && !warning.starts_with(&prefix) {
+            return None;
+        }
+        if common
+            .replace(warning)
+            .is_some_and(|prior| prior != warning)
+        {
+            return None;
+        }
+    }
+    if !text.is_empty() && !text.starts_with("Not checked, ") && !text.starts_with("Note: ") {
+        return None;
+    }
+    Some((common?, text))
 }
 
 #[derive(Default)]
@@ -183,4 +267,35 @@ fn check_name(header: &str) -> Option<String> {
     } else {
         format!("{driver}::{name} [{target}]")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean_report;
+
+    #[test]
+    fn condense_only_complete_wasmcop_reports() {
+        let calls = ["a()", "b()"];
+        let clean = "a\n  no findings\n\nb\n  no findings\n\n";
+        let parse = |text: &str| clean_report(text.as_bytes(), "cranelift", &calls).is_some();
+        assert!(parse(clean));
+        let warning = "  cranelift: warning: no output";
+        let notes =
+            "Not checked, since this Valgrind can't see them:\n  div\n\nNote: partial coverage\n";
+        let report = clean.replace("\n\n", &format!("\n{warning}\n\n")) + notes;
+        assert_eq!(
+            clean_report(report.as_bytes(), "cranelift", &calls),
+            Some((warning, notes))
+        );
+        assert!(!parse(&report.replacen(
+            warning,
+            "  cranelift: skipped: unavailable",
+            1
+        )));
+        assert!(!parse(&report.replacen("no output", "different", 1)));
+        assert!(!parse(&clean.replace("no findings", "FAILED")));
+        assert!(!parse(&clean.replace("b\n", "a\n")));
+        assert!(!parse(clean.trim_end()));
+        assert!(!parse(&(clean.to_owned() + "unexpected\n")));
+    }
 }

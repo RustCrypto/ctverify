@@ -7,17 +7,21 @@ use std::{
     process::{self, Command, ExitStatus},
 };
 
-pub(super) enum Backend {
-    Wasmcop,
+pub(super) enum Backend<'a> {
+    Wasmcop(&'a mut super::Output),
     Callgrind,
 }
 
-pub(super) fn run(mut args: Vec<OsString>, backend: Backend) -> io::Result<ExitStatus> {
+pub(super) fn run(mut args: Vec<OsString>, mut backend: Backend<'_>) -> io::Result<ExitStatus> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!(
             "cargo ctverify {} [--dir PATH] [--build NAME]",
             args[0].to_string_lossy()
         );
+        if matches!(backend, Backend::Wasmcop(_)) {
+            println!("  -v, --verbose       Show the full Wasmcop output");
+            println!("      --color <WHEN>  Color output: auto, always, or never");
+        }
         return Ok(ExitStatus::default());
     }
     let selected = take_build(&mut args)?;
@@ -46,7 +50,7 @@ pub(super) fn run(mut args: Vec<OsString>, backend: Backend) -> io::Result<ExitS
     let generated = workspace.0.join("checkct");
     let host;
     let (triple, main, attribute) = match backend {
-        Backend::Wasmcop => (
+        Backend::Wasmcop(_) => (
             "wasm32-unknown-unknown",
             include_str!("../../../templates/wasmcop.rs"),
             include_str!("../../../templates/wasmcop_attr.rs"),
@@ -105,13 +109,18 @@ pub(super) fn run(mut args: Vec<OsString>, backend: Backend) -> io::Result<ExitS
                         .env("CARGO_PROFILE_RELEASE_PANIC", "unwind")
                         .args(["--", "--test"]);
                 }
-                eprintln!("ctverify: {label}");
+                match &backend {
+                    Backend::Wasmcop(output) => output.prepare(&mut cargo, Some(&label))?,
+                    Backend::Callgrind => eprintln!("ctverify: {label}"),
+                }
                 let status = cargo.status()?;
                 if !status.success() {
                     return Ok(status);
                 }
-                match backend {
-                    Backend::Wasmcop => wasmcop::check(&release.join("driver.wasm"))?,
+                match &mut backend {
+                    Backend::Wasmcop(output) => {
+                        wasmcop::check(&release.join("driver.wasm"), output)?
+                    }
                     Backend::Callgrind => callgrind::check(&release)?,
                 }
             }
