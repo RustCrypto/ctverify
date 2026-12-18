@@ -49,6 +49,7 @@ pub(super) fn run(mut args: Vec<OsString>) -> io::Result<ExitStatus> {
         }
         return backend.args(args).status();
     };
+    let backend = run_backend();
     let checks = dir.join("ctverify");
     if dir.join("checkct/Cargo.toml").try_exists()? || !standalone(&checks)? {
         if selected.is_some() {
@@ -56,7 +57,7 @@ pub(super) fn run(mut args: Vec<OsString>) -> io::Result<ExitStatus> {
                 "--build requires a standalone ctverify driver",
             ));
         }
-        return backend.args(args).status();
+        return backend().args(args).status();
     }
     let mut builds = config::load(&checks, selected.as_deref())?;
 
@@ -79,7 +80,7 @@ pub(super) fn run(mut args: Vec<OsString>) -> io::Result<ExitStatus> {
         ["--dir".into(), workspace.0.clone().into_os_string()],
     );
     let command = || {
-        let mut cmd = Command::new("cargo-checkct");
+        let mut cmd = backend();
         cmd.args(&args).env("CARGO_TARGET_DIR", &target_dir);
         cmd
     };
@@ -113,6 +114,30 @@ pub(super) fn run(mut args: Vec<OsString>) -> io::Result<ExitStatus> {
         }
     }
     result.ok_or_else(|| io::Error::other("no builds selected"))
+}
+
+/// Check the active switch once per run. Let opam supply the full switch
+/// environment to cargo-checkct without evaluating shell code or retrying
+/// a failed verification.
+fn run_backend() -> impl Fn() -> Command {
+    let binsec = format!("binsec{}", env::consts::EXE_SUFFIX);
+    let on_path = env::var_os("PATH")
+        .is_some_and(|path| env::split_paths(&path).any(|dir| dir.join(&binsec).is_file()));
+    let use_opam = !on_path
+        && Command::new("opam")
+            .args(["exec", "--", "binsec", "-version"])
+            .output()
+            .is_ok_and(|out| out.status.success());
+
+    move || {
+        if use_opam {
+            let mut cmd = Command::new("opam");
+            cmd.args(["exec", "--", "cargo-checkct"]);
+            cmd
+        } else {
+            Command::new("cargo-checkct")
+        }
+    }
 }
 
 /// Run all selected builds and preserve the first failure.
