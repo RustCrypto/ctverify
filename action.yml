@@ -5,6 +5,9 @@ inputs:
   directory:
     description: Path to the library under test
     default: .
+  build:
+    description: Run one named build from ctverify/config.toml
+    default: ''
   timeout:
     description: BINSEC timeout in seconds per entry point
     default: '120'
@@ -71,6 +74,12 @@ runs:
       shell: bash
       env:
         DIRECTORY: ${{ inputs.directory }}
+        BUILD: ${{ inputs.build }}
         TIMEOUT: ${{ inputs.timeout }}
         CHECKS: ${{ inputs.checks }}
-      run: cargo ctverify run --dir "$DIRECTORY" --timeout "$TIMEOUT" --checks "$CHECKS"
+      run: |
+        args=(run --dir "$DIRECTORY" --timeout "$TIMEOUT" --checks "$CHECKS")
+        if [[ -n "$BUILD" ]]; then
+          args+=(--build "$BUILD")
+        fi
+        cargo ctverify "${args[@]}"

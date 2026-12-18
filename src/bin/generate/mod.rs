@@ -1,9 +1,12 @@
 //! Generate a temporary workspace for a single `ctverify/driver.rs`.
 
+mod config;
+
 use std::{
     env,
     ffi::OsString,
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::{self, Command, ExitStatus, Stdio},
 };
@@ -21,38 +24,131 @@ impl Drop for Workspace {
 /// Leave existing workspaces and all other subcommands to cargo-checkct.
 pub(super) fn run(mut args: Vec<OsString>) -> io::Result<ExitStatus> {
     let mut backend = Command::new("cargo-checkct");
-    if !args.first().is_some_and(|arg| arg == "run")
-        || args.iter().any(|arg| arg == "--help" || arg == "-h")
-    {
+    if !args.first().is_some_and(|arg| arg == "run") {
         return backend.args(args).status();
+    }
+    let selected = take_build(&mut args)?;
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        let status = backend.args(args).status()?;
+        println!("\n      --build <NAME>  Run one named build from ctverify/config.toml");
+        return Ok(status);
     }
 
     let Some((dir, range)) = directory(&args) else {
+        if selected.is_some() {
+            return Err(io::Error::other("invalid --dir"));
+        }
         return backend.args(args).status();
     };
     let checks = dir.join("ctverify");
     if dir.join("checkct/Cargo.toml").try_exists()? || !checks.join("driver.rs").try_exists()? {
+        if selected.is_some() {
+            return Err(io::Error::other(
+                "--build requires a standalone ctverify driver",
+            ));
+        }
         return backend.args(args).status();
     }
+    let mut builds = config::load(&checks, selected.as_deref())?;
 
     // Only the generated sources and lockfile are temporary. Keep compiled
     // artifacts between runs, including the target-specific builds of core.
     let target = checks.join("target");
     fs::create_dir_all(&target)?;
-    if env::var_os("CARGO_TARGET_DIR").is_none() {
-        backend.env("CARGO_TARGET_DIR", target.canonicalize()?);
-    }
+    let target_dir = match env::var_os("CARGO_TARGET_DIR") {
+        Some(path) => path,
+        None => target.canonicalize()?.into_os_string(),
+    };
 
     // Never run init on an existing directory, even after an interrupted run.
     let root = target.join(format!("ctverify-{}", process::id()));
     fs::create_dir(&root)?;
     let workspace = Workspace(root);
-    generate(&workspace.0, &dir, &checks)?;
+    generate(&workspace.0, &dir, &checks, &mut builds)?;
     args.splice(
         range,
         ["--dir".into(), workspace.0.clone().into_os_string()],
     );
-    backend.args(args).status()
+    let command = || {
+        let mut cmd = Command::new("cargo-checkct");
+        cmd.args(&args).env("CARGO_TARGET_DIR", &target_dir);
+        cmd
+    };
+    if builds.is_empty() {
+        return command().status();
+    }
+
+    // Reuse one workspace and lockfile, but never carry flags or profile
+    // overrides from one invocation into the next.
+    let mut result = None;
+    for build in builds {
+        if let Some(text) = build.cargo_config {
+            fs::write(workspace.0.join("checkct/.cargo/config.toml"), text)?;
+        }
+        for level in &build.opt_levels {
+            for mode in &build.overflow_checks {
+                let mut cmd = command();
+                let mut label = build.name.clone();
+                if build.targets.is_some() {
+                    cmd.env_remove("CARGO_BUILD_TARGET");
+                }
+                if let Some(level) = level {
+                    cmd.env("CARGO_PROFILE_RELEASE_OPT_LEVEL", level);
+                    label.push_str(&format!(" opt-level={level}"));
+                }
+                if let Some(mode) = mode {
+                    cmd.env("CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS", mode.to_string());
+                    label.push_str(&format!(" overflow-checks={mode}"));
+                }
+                record(&mut result, &mut cmd, &label)?;
+            }
+        }
+    }
+    result.ok_or_else(|| io::Error::other("no builds selected"))
+}
+
+/// Run all selected builds and preserve the first failure.
+fn record(result: &mut Option<ExitStatus>, cmd: &mut Command, label: &str) -> io::Result<()> {
+    eprintln!("ctverify: {label}");
+    if let Some(path) = env::var_os("GITHUB_STEP_SUMMARY") {
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)?;
+        writeln!(file, "## ctverify {label}\n")?;
+    }
+    let status = cmd.status()?;
+    if result.is_none_or(|previous| previous.success()) {
+        *result = Some(status);
+    }
+    Ok(())
+}
+
+fn take_build(args: &mut Vec<OsString>) -> io::Result<Option<String>> {
+    let mut selected = None;
+    let mut i = 0;
+    while i < args.len() {
+        let name = if args[i] == "--build" {
+            args.remove(i);
+            args.get(i).and_then(|arg| arg.to_str())
+        } else if let Some(value) = args[i]
+            .to_str()
+            .and_then(|arg| arg.strip_prefix("--build="))
+        {
+            Some(value)
+        } else {
+            i += 1;
+            continue;
+        };
+        let name = name
+            .filter(|s| !s.is_empty() && !s.starts_with('-'))
+            .ok_or_else(|| io::Error::other("--build requires a name"))?;
+        if selected.replace(name.to_owned()).is_some() {
+            return Err(io::Error::other("specify --build only once"));
+        }
+        args.remove(i);
+    }
+    Ok(selected)
 }
 
 /// Locate the directory argument so we can replace it without reparsing the
@@ -78,7 +174,12 @@ fn directory(args: &[OsString]) -> Option<(PathBuf, std::ops::Range<usize>)> {
     Some((PathBuf::from("."), args.len()..args.len()))
 }
 
-fn generate(root: &Path, library: &Path, checks: &Path) -> io::Result<()> {
+fn generate(
+    root: &Path,
+    library: &Path,
+    checks: &Path,
+    builds: &mut [config::Build],
+) -> io::Result<()> {
     // `init` adds its parent crate to the driver. Make that the exact macro
     // library shipped with this CLI, even when running an unpublished revision.
     fs::create_dir(root.join("src"))?;
@@ -98,14 +199,11 @@ fn generate(root: &Path, library: &Path, checks: &Path) -> io::Result<()> {
     }
 
     let generated = root.join("checkct");
-    // Inherit explicit settings from the parent instead of merging two target lists.
-    for (file, legacy) in [
-        (".cargo/config.toml", ".cargo/config"),
-        ("rust-toolchain.toml", "rust-toolchain"),
-    ] {
-        if checks.join(file).try_exists()? || checks.join(legacy).try_exists()? {
-            fs::remove_file(generated.join(file))?;
-        }
+    config::prepare(checks, &generated, builds)?;
+    if checks.join("rust-toolchain.toml").try_exists()?
+        || checks.join("rust-toolchain").try_exists()?
+    {
+        fs::remove_file(generated.join("rust-toolchain.toml"))?;
     }
 
     let driver = generated.join("driver");
@@ -115,7 +213,11 @@ fn generate(root: &Path, library: &Path, checks: &Path) -> io::Result<()> {
     }
 
     // Resolve dependencies with the same Cargo config and toolchain as the build.
-    let status = Command::new("cargo")
+    let mut cargo = Command::new("cargo");
+    if builds.iter().any(|b| b.targets.is_some()) {
+        cargo.env_remove("CARGO_BUILD_TARGET");
+    }
+    let status = cargo
         .current_dir(&driver)
         .env_remove("RUSTUP_TOOLCHAIN")
         .args(["add", "--quiet", "--path"])
@@ -150,6 +252,26 @@ fn copy_modules(src: &Path, dst: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consume_only_the_build_selector() {
+        for option in ["--build avx2", "--build=avx2"] {
+            let mut args = vec!["run".into(), "--dir=lib".into()];
+            args.extend(option.split_whitespace().map(OsString::from));
+            args.push("--all-leaks".into());
+            assert_eq!(take_build(&mut args).unwrap().as_deref(), Some("avx2"));
+            assert_eq!(args, ["run", "--dir=lib", "--all-leaks"]);
+        }
+        for options in [
+            "--build",
+            "--build=",
+            "--build --dir",
+            "--build a --build=b",
+        ] {
+            let mut args = options.split_whitespace().map(OsString::from).collect();
+            assert!(take_build(&mut args).is_err());
+        }
+    }
 
     #[test]
     fn replace_only_the_driver_directory() {
