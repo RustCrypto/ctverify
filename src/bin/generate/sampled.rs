@@ -1,6 +1,6 @@
 //! Build and run a standalone driver on concrete inputs.
 
-use super::{Workspace, callgrind, config, directory, generate, take_build, wasmcop};
+use super::{Workspace, callgrind, config, directory, generate, standalone, take_build, wasmcop};
 use std::{
     ffi::OsString,
     fs, io,
@@ -27,8 +27,8 @@ pub(super) fn run(mut args: Vec<OsString>, backend: Backend) -> io::Result<ExitS
         return Err(io::Error::other("expected only --dir and --build"));
     }
     let checks = dir.join("ctverify");
-    if !checks.join("driver.rs").try_exists()? {
-        return Err(io::Error::other("expected a standalone ctverify/driver.rs"));
+    if !standalone(&checks)? {
+        return Err(io::Error::other("expected a standalone ctverify driver"));
     }
     let mut builds = config::load(&checks, selected.as_deref())?;
     if builds.is_empty() {
@@ -42,7 +42,7 @@ pub(super) fn run(mut args: Vec<OsString>, backend: Backend) -> io::Result<ExitS
         .join(format!("ctverify-{}", process::id()));
     fs::create_dir(&root)?;
     let workspace = Workspace(root);
-    generate(&workspace.0, &dir, &checks, None)?;
+    let mut driver = generate(&workspace.0, &dir, &checks, None)?;
     let generated = workspace.0.join("checkct");
     let host;
     let (triple, main, attribute) = match backend {
@@ -72,6 +72,7 @@ pub(super) fn run(mut args: Vec<OsString>, backend: Backend) -> io::Result<ExitS
     let out = workspace.0.join("build");
     let release = out.join(triple).join("release");
     for build in builds {
+        driver.configure(&build)?;
         for level in &build.opt_levels {
             for mode in &build.overflow_checks {
                 let mut cargo = Command::new("cargo");
