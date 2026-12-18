@@ -1,0 +1,7 @@
+[build.baseline]
+
+[build.avx2]
+targets = ["x86_64-unknown-linux-gnu"]
+opt-level = 3
+overflow-checks = [false, true]
+target.x86_64-unknown-linux-gnu.rustflags = ["-C", "target-feature=+avx2"]

@@ -11,3 +11,14 @@ readme = "README.md"
 edition = "2024"
 rust-version = "1.85"
 exclude = [".github", ".gitignore", "action.yml"]
+
+[[bin]]
+name = "cargo-ctverify"
+required-features = ["cli"]
+
+[dependencies]
+toml = { version = "1", optional = true }
+
+[features]
+default = ["cli"]
+cli = ["dep:toml"]

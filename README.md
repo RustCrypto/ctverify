@@ -33,6 +33,34 @@ cargo ctverify run
 
 An existing `checkct/Cargo.toml` takes precedence. Use `cargo ctverify init`
 to create a persistent workspace for multiple drivers or custom dependencies.
+For a manual `no_std` driver, set `default-features = false` on the `ctverify`
+dependency to use just the macros.
+
+## Builds
+
+Optionally add `ctverify/config.toml` next to `driver.rs`.
+
+```toml
+targets = ["thumbv6m-none-eabi", "x86_64-unknown-linux-gnu"]
+opt-level = [0, 3]
+overflow-checks = [false, true]
+
+[build.baseline]
+
+[build.avx2]
+targets = ["x86_64-unknown-linux-gnu"]
+opt-level = 3
+target.x86_64-unknown-linux-gnu.rustflags = ["-C", "target-feature=+avx2"]
+```
+
+Each named build inherits the top-level settings. Omit the build tables for
+a single build. `cargo ctverify run` runs all builds and every combination of
+release profile settings. Select one with `--build avx2` or `build: avx2` in CI.
+
+`opt-level` accepts `0`, `1`, `2`, `3`, `"s"`, or `"z"`. Omitted settings keep
+Cargo's defaults and environment overrides. `targets` replaces the generated
+target list. Move `build.target` out of your Cargo config when using it.
+Target flags append to the generated flags, preserving the linker settings.
 
 ## GitHub Actions
 
