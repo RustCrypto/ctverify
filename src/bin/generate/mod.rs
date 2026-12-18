@@ -1,5 +1,6 @@
 //! Generate a temporary workspace for a single `ctverify/driver.rs`.
 
+mod callgrind;
 mod config;
 mod sampled;
 mod wasmcop;
@@ -27,6 +28,9 @@ impl Drop for Workspace {
 pub(super) fn run(mut args: Vec<OsString>) -> io::Result<ExitStatus> {
     if args.first().is_some_and(|arg| arg == "wasmcop") {
         return sampled::run(args, sampled::Backend::Wasmcop);
+    }
+    if args.first().is_some_and(|arg| arg == "callgrind") {
+        return sampled::run(args, sampled::Backend::Callgrind);
     }
     let mut backend = Command::new("cargo-checkct");
     if !args.first().is_some_and(|arg| arg == "run") {

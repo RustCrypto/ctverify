@@ -83,8 +83,16 @@ This samples four inputs per check under Wasmer Cranelift and Singlepass.
 Checks return `()` and use `black_box`, so Wasmcop can warn that no secret
 reached an output. Stock Valgrind skips variable-time instructions like division.
 
-Use `--dir` and `--build` as for `run`. The backend uses its own target,
-the selected profiles, and only the flags for that target.
+## Callgrind (experimental)
+
+With Valgrind installed, run `cargo ctverify callgrind` on the host. It
+compares the execution count of each instruction in the driver executable
+across four secret seeds, keeping public inputs fixed. This can miss changes
+in instruction order, memory addresses, and code in shared libraries.
+
+Both sampling backends accept `--dir` and `--build` as for `run`. Each uses
+its own target, the selected profiles, and only the flags for that target.
+Matching samples do not prove constant-time execution.
 
 ## GitHub Actions
 

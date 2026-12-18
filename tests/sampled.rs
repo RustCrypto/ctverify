@@ -54,3 +54,9 @@ fn exercise(backend: &str, diagnostic: &str) {
 fn wasmcop() {
     exercise("wasmcop", "BRANCH");
 }
+
+#[test]
+#[ignore = "requires cargo-checkct and Valgrind with Callgrind"]
+fn callgrind() {
+    exercise("callgrind", "instruction counts differ");
+}
