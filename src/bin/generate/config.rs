@@ -168,7 +168,11 @@ impl Build {
                     })?;
                 }
                 "overflow-checks" => {
-                    self.overflow_checks = choices(&key, value, |v| v.as_bool())?;
+                    self.overflow_checks = if value.as_str() == Some("both") {
+                        vec![Some(false), Some(true)]
+                    } else {
+                        choices(&key, value, |v| v.as_bool())?
+                    };
                 }
                 "target" => {
                     let Value::Table(targets) = value else {
@@ -240,6 +244,20 @@ fn table<'a>(parent: &'a mut Table, key: &str) -> io::Result<&'a mut Table> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_runs_unchecked_then_checked() {
+        let text = r#"
+            overflow-checks = "both"
+            [build.baseline]
+            [build.reversed]
+            overflow-checks = [true, false]
+        "#;
+        let baseline = parse(text, Some("baseline")).unwrap().remove(0);
+        assert_eq!(baseline.overflow_checks, [Some(false), Some(true)]);
+        let reversed = parse(text, Some("reversed")).unwrap().remove(0);
+        assert_eq!(reversed.overflow_checks, [Some(true), Some(false)]);
+    }
 
     #[test]
     fn inherit_and_override_profiles() {
@@ -325,6 +343,7 @@ mod tests {
             "opt-level = 'fast'",
             "opt-level = [0, 0]",
             "overflow-checks = 'false'",
+            "overflow-checks = ['both']",
             "overflow-checks = []",
             "overflow-checks = [true, true]",
             "[build]",
