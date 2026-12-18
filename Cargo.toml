@@ -17,8 +17,10 @@ name = "cargo-ctverify"
 required-features = ["cli"]
 
 [dependencies]
+anstream = { version = "1", optional = true, default-features = false, features = ["auto"] }
+anstyle = { version = "1", optional = true }
 toml = { version = "1", optional = true, default-features = false, features = ["display", "parse", "serde"] }
 
 [features]
 default = ["cli"]
-cli = ["dep:toml"]
+cli = ["dep:anstream", "dep:anstyle", "dep:toml"]

@@ -2,9 +2,11 @@
 
 mod callgrind;
 mod config;
+mod output;
 mod sampled;
 mod wasmcop;
 
+use output::Output;
 use std::{
     env,
     ffi::OsString,
@@ -32,14 +34,22 @@ pub(super) fn run(mut args: Vec<OsString>) -> io::Result<ExitStatus> {
     if args.first().is_some_and(|arg| arg == "callgrind") {
         return sampled::run(args, sampled::Backend::Callgrind);
     }
-    let mut backend = Command::new("cargo-checkct");
     if !args.first().is_some_and(|arg| arg == "run") {
-        return backend.args(args).status();
+        return Command::new("cargo-checkct").args(args).status();
     }
+    let mut output = Output::parse(&mut args)?;
+    let status = verify(args, &mut output);
+    output.finish()?;
+    status
+}
+
+fn verify(mut args: Vec<OsString>, output: &mut Output) -> io::Result<ExitStatus> {
     let selected = take_build(&mut args)?;
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
-        let status = backend.args(args).status()?;
+        let status = Command::new("cargo-checkct").args(args).status()?;
         println!("\n      --build <NAME>  Run one named build from ctverify/config.toml");
+        println!("  -v, --verbose       Show the full cargo-checkct output");
+        println!("      --color <WHEN>  Color output: auto, always, or never");
         return Ok(status);
     }
 
@@ -47,7 +57,7 @@ pub(super) fn run(mut args: Vec<OsString>) -> io::Result<ExitStatus> {
         if selected.is_some() {
             return Err(io::Error::other("invalid --dir"));
         }
-        return backend.args(args).status();
+        return Command::new("cargo-checkct").args(args).status();
     };
     let backend = run_backend();
     let checks = dir.join("ctverify");
@@ -57,7 +67,7 @@ pub(super) fn run(mut args: Vec<OsString>) -> io::Result<ExitStatus> {
                 "--build requires a standalone ctverify driver",
             ));
         }
-        return backend().args(args).status();
+        return output.run(backend().args(args), None);
     }
     let mut builds = config::load(&checks, selected.as_deref())?;
 
@@ -86,7 +96,7 @@ pub(super) fn run(mut args: Vec<OsString>) -> io::Result<ExitStatus> {
     };
     if builds.is_empty() {
         driver.select("driver.rs", true)?;
-        return command().status();
+        return output.run(&mut command(), None);
     }
 
     // Reuse one workspace and lockfile, but never carry flags or profile
@@ -109,7 +119,7 @@ pub(super) fn run(mut args: Vec<OsString>) -> io::Result<ExitStatus> {
                     cmd.env("CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS", mode.to_string());
                     label.push_str(&format!(" overflow-checks={mode}"));
                 }
-                record(&mut result, &mut cmd, &label)?;
+                record(&mut result, &mut cmd, &label, output)?;
             }
         }
     }
@@ -141,8 +151,12 @@ fn run_backend() -> impl Fn() -> Command {
 }
 
 /// Run all selected builds and preserve the first failure.
-fn record(result: &mut Option<ExitStatus>, cmd: &mut Command, label: &str) -> io::Result<()> {
-    eprintln!("ctverify: {label}");
+fn record(
+    result: &mut Option<ExitStatus>,
+    cmd: &mut Command,
+    label: &str,
+    output: &mut Output,
+) -> io::Result<()> {
     if let Some(path) = env::var_os("GITHUB_STEP_SUMMARY") {
         let mut file = fs::OpenOptions::new()
             .append(true)
@@ -150,7 +164,7 @@ fn record(result: &mut Option<ExitStatus>, cmd: &mut Command, label: &str) -> io
             .open(path)?;
         writeln!(file, "## ctverify {label}\n")?;
     }
-    let status = cmd.status()?;
+    let status = output.run(cmd, Some(label))?;
     if result.is_none_or(|previous| previous.success()) {
         *result = Some(status);
     }
@@ -158,15 +172,19 @@ fn record(result: &mut Option<ExitStatus>, cmd: &mut Command, label: &str) -> io
 }
 
 fn take_build(args: &mut Vec<OsString>) -> io::Result<Option<String>> {
+    take_option(args, "--build")
+}
+
+fn take_option(args: &mut Vec<OsString>, option: &str) -> io::Result<Option<String>> {
     let mut selected = None;
     let mut i = 0;
     while i < args.len() {
-        let name = if args[i] == "--build" {
+        let name = if args[i] == option {
             args.remove(i);
             args.get(i).and_then(|arg| arg.to_str())
         } else if let Some(value) = args[i]
             .to_str()
-            .and_then(|arg| arg.strip_prefix("--build="))
+            .and_then(|arg| arg.strip_prefix(option)?.strip_prefix('='))
         {
             Some(value)
         } else {
@@ -175,9 +193,9 @@ fn take_build(args: &mut Vec<OsString>) -> io::Result<Option<String>> {
         };
         let name = name
             .filter(|s| !s.is_empty() && !s.starts_with('-'))
-            .ok_or_else(|| io::Error::other("--build requires a name"))?;
+            .ok_or_else(|| io::Error::other(format!("{option} requires a value")))?;
         if selected.replace(name.to_owned()).is_some() {
-            return Err(io::Error::other("specify --build only once"));
+            return Err(io::Error::other(format!("specify {option} only once")));
         }
         args.remove(i);
     }

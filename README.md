@@ -31,6 +31,10 @@ cargo ctverify run
 If `binsec` is missing from `PATH`, `ctverify` tries the active opam switch
 automatically.
 
+`cargo ctverify run` prints one line per check and shows the full log for
+failed or inconclusive builds at the end. Use `-v` for raw output or
+`--color auto|always|never` to override `CARGO_TERM_COLOR`.
+
 `ctverify` uses `cargo-checkct init` to generate a temporary workspace under
 `ctverify/target/` with the library's default features. Put submodules in
 `ctverify/driver/`. You can supply your own `ctverify/.cargo/config.toml` and
