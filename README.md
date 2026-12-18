@@ -96,7 +96,8 @@ Matching samples do not prove constant-time execution.
 
 ## GitHub Actions
 
-The composite action installs the tools and runs `cargo ctverify run`.
+The composite action defaults to BINSEC. Set `backend` to `wasmcop` or
+`callgrind` to run a standalone driver with either sampling backend.
 
 ```yaml
 jobs:
@@ -107,12 +108,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: RustCrypto/ctverify@master
+        with:
+          backend: callgrind
 ```
 
-The action caches BINSEC and the `cargo-checkct` build separately. The defaults
-are `checks: control-flow,memory-access,dividend,divisor` and `timeout: 120`
-seconds per entry point. For a crate in a subdirectory, set `directory` to
-the library root.
+All backends accept `directory` (the library root) and `build`. Only BINSEC
+uses `checks` (default `control-flow,memory-access,dividend,divisor`) and
+`timeout` (default 120 seconds per entry point).
+
+The action caches BINSEC and the `cargo-checkct` build separately. Both
+sampling backends install Valgrind and share a cached `cargo-checkct`
+binary. Wasmcop and its runner have their own cache.
 
 ## License
 
