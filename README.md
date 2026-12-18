@@ -28,6 +28,9 @@ run this from the library root.
 cargo ctverify run
 ```
 
+If `binsec` is missing from `PATH`, `ctverify` tries the active opam switch
+automatically.
+
 `ctverify` uses `cargo-checkct init` to generate a temporary workspace under
 `ctverify/target/` with the library's default features. Put submodules in
 `ctverify/driver/`. You can supply your own `ctverify/.cargo/config.toml` and
