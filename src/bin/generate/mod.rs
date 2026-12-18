@@ -28,17 +28,19 @@ impl Drop for Workspace {
 
 /// Leave existing workspaces and all other subcommands to cargo-checkct.
 pub(super) fn run(mut args: Vec<OsString>) -> io::Result<ExitStatus> {
-    if args.first().is_some_and(|arg| arg == "wasmcop") {
-        return sampled::run(args, sampled::Backend::Wasmcop);
-    }
     if args.first().is_some_and(|arg| arg == "callgrind") {
         return sampled::run(args, sampled::Backend::Callgrind);
     }
-    if !args.first().is_some_and(|arg| arg == "run") {
+    let wasm = args.first().is_some_and(|arg| arg == "wasmcop");
+    if !wasm && !args.first().is_some_and(|arg| arg == "run") {
         return Command::new("cargo-checkct").args(args).status();
     }
     let mut output = Output::parse(&mut args)?;
-    let status = verify(args, &mut output);
+    let status = if wasm {
+        sampled::run(args, sampled::Backend::Wasmcop(&mut output))
+    } else {
+        verify(args, &mut output)
+    };
     output.finish()?;
     status
 }
