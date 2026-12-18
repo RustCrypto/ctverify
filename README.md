@@ -8,9 +8,8 @@
 [![Project Chat][chat-image]][chat-link]
 
 `cargo ctverify` checks compiled Rust code for secret-dependent branches and
-memory accesses. This prototype forwards commands to [`cargo-checkct`], which
-builds your verification drivers and runs [BINSEC] on the resulting binaries.
-Wasmcop support is planned.
+memory accesses. By default it uses [`cargo-checkct`] to build verification
+drivers and run [BINSEC] on the resulting binaries.
 
 ## Usage
 
@@ -67,6 +66,25 @@ keep Cargo's defaults and environment overrides.
 `targets` replaces the generated target list. Move `build.target` out of
 your Cargo config when using it.
 Target flags append to the generated flags, preserving the linker settings.
+
+## Wasmcop (experimental)
+
+Run the same standalone driver with [Wasmcop](https://github.com/jedisct1/wasmcop)
+on x86-64 Linux with AVX2, Valgrind, and glibc debug symbols. This backend was
+[prototyped in our cargo-checkct fork](https://github.com/RustCrypto/cargo-checkct/pull/4).
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install --locked --version '=0.1.0' --no-default-features wasmcop wasmcop-runner
+cargo ctverify wasmcop
+```
+
+This samples four inputs per check under Wasmer Cranelift and Singlepass.
+Checks return `()` and use `black_box`, so Wasmcop can warn that no secret
+reached an output. Stock Valgrind skips variable-time instructions like division.
+
+Use `--dir` and `--build` as for `run`. The backend uses its own target,
+the selected profiles, and only the flags for that target.
 
 ## GitHub Actions
 

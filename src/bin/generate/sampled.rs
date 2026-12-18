@@ -1,0 +1,103 @@
+//! Build and run a standalone driver on concrete inputs.
+
+use super::{Workspace, config, directory, generate, take_build, wasmcop};
+use std::{
+    ffi::OsString,
+    fs, io,
+    process::{self, Command, ExitStatus},
+};
+
+pub(super) enum Backend {
+    Wasmcop,
+}
+
+pub(super) fn run(mut args: Vec<OsString>, backend: Backend) -> io::Result<ExitStatus> {
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        println!(
+            "cargo ctverify {} [--dir PATH] [--build NAME]",
+            args[0].to_string_lossy()
+        );
+        return Ok(ExitStatus::default());
+    }
+    let selected = take_build(&mut args)?;
+    let (dir, range) = directory(&args).ok_or_else(|| io::Error::other("invalid --dir"))?;
+    args.drain(range);
+    if args.len() != 1 {
+        return Err(io::Error::other("expected only --dir and --build"));
+    }
+    let checks = dir.join("ctverify");
+    if !checks.join("driver.rs").try_exists()? {
+        return Err(io::Error::other("expected a standalone ctverify/driver.rs"));
+    }
+    let mut builds = config::load(&checks, selected.as_deref())?;
+    if builds.is_empty() {
+        builds = config::parse("", None)?;
+    }
+
+    let target = checks.join("target");
+    fs::create_dir_all(&target)?;
+    let root = target
+        .canonicalize()?
+        .join(format!("ctverify-{}", process::id()));
+    fs::create_dir(&root)?;
+    let workspace = Workspace(root);
+    generate(&workspace.0, &dir, &checks, None)?;
+    let generated = workspace.0.join("checkct");
+    let (triple, main, attribute) = match backend {
+        Backend::Wasmcop => (
+            "wasm32-unknown-unknown",
+            include_str!("../../../templates/wasmcop.rs"),
+            include_str!("../../../templates/wasmcop_attr.rs"),
+        ),
+    };
+    fs::write(generated.join("driver/src/main.rs"), main)?;
+    fs::write(
+        generated.join("checkct_macros/src/rng.rs"),
+        include_str!("../../../templates/rng.rs"),
+    )?;
+    fs::write(generated.join("checkct_macros/src/lib.rs"), attribute)?;
+
+    // Build into a fresh directory so a failed build can never leave a
+    // previous run's driver available for analysis.
+    let out = workspace.0.join("build");
+    let release = out.join(triple).join("release");
+    for build in builds {
+        for level in &build.opt_levels {
+            for mode in &build.overflow_checks {
+                let mut cargo = Command::new("cargo");
+                cargo
+                    .current_dir(generated.join("driver"))
+                    .args(["rustc", "--release", "--bin", "driver", "--target", triple])
+                    .env("CARGO_TARGET_DIR", &out)
+                    .env_remove("CARGO_BUILD_TARGET")
+                    .env_remove("RUSTUP_TOOLCHAIN")
+                    .env_remove("RUSTFLAGS")
+                    .env_remove("CARGO_ENCODED_RUSTFLAGS");
+                let mut label = format!("{} {triple}", build.name);
+                if let Some(flags) = build.flags_for(triple) {
+                    let flags = toml::Value::from(flags.to_vec());
+                    cargo
+                        .arg("--config")
+                        .arg(format!("target.{triple}.rustflags={flags}"));
+                }
+                if let Some(level) = level {
+                    cargo.env("CARGO_PROFILE_RELEASE_OPT_LEVEL", level);
+                    label.push_str(&format!(" opt-level={level}"));
+                }
+                if let Some(mode) = mode {
+                    cargo.env("CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS", mode.to_string());
+                    label.push_str(&format!(" overflow-checks={mode}"));
+                }
+                eprintln!("ctverify: {label}");
+                let status = cargo.status()?;
+                if !status.success() {
+                    return Ok(status);
+                }
+                match backend {
+                    Backend::Wasmcop => wasmcop::check(&release.join("driver.wasm"))?,
+                }
+            }
+        }
+    }
+    Ok(ExitStatus::default())
+}

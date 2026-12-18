@@ -1,0 +1,97 @@
+//! Check Wasmer's native code for the paths exercised by Wasmcop.
+
+use std::{io, path::Path, process::Command};
+
+fn calls(list: &str) -> io::Result<Vec<&str>> {
+    let mut lines = list.lines();
+    if lines.next() != Some("functions:") {
+        return Err(io::Error::other("unexpected wasmcop list output"));
+    }
+    let mut calls = Vec::new();
+    let mut rng = false;
+    let mut complete = false;
+    for line in lines {
+        if line.starts_with("memory:") {
+            complete = true;
+            break;
+        }
+        let name = line.trim();
+        if name == "__ctverify_private_rand_v1() -> i32" {
+            rng = true;
+        } else if name.starts_with("__ctverify_probe_") {
+            if !name.ends_with("()") {
+                return Err(io::Error::other(format!(
+                    "expected a zero-argument check: {name}"
+                )));
+            }
+            calls.push(name);
+        }
+    }
+    // A legacy BINSEC harness reads fixed addresses, which would just be
+    // ordinary linear memory here. Require the generated Wasmcop RNG hook.
+    if !complete || !rng || calls.is_empty() {
+        return Err(io::Error::other(
+            "incomplete Wasm driver or no checks found",
+        ));
+    }
+    Ok(calls)
+}
+
+pub(super) fn check(module: &Path) -> io::Result<()> {
+    let output = Command::new("wasmcop").arg("list").arg(module).output()?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "wasmcop list failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    let text = String::from_utf8(output.stdout).map_err(io::Error::other)?;
+    let calls = calls(&text)?;
+    // One invocation per compiler so a skipped backend cannot be hidden
+    // by the other backend succeeding.
+    let mut failed = false;
+    for backend in ["cranelift", "singlepass"] {
+        eprintln!("ctverify: Wasmcop {backend}, {} checks", calls.len());
+        let mut cmd = Command::new("wasmcop");
+        cmd.arg("check").arg(module).args([
+            "--backend",
+            backend,
+            "--cpu",
+            "avx2",
+            "--iterations",
+            "4",
+            "--seed",
+            "1",
+        ]);
+        for call in &calls {
+            cmd.arg("--call").arg(call);
+        }
+        let status = cmd.status()?;
+        if !status.success() {
+            eprintln!("wasmcop {backend} failed ({status})");
+            failed = true;
+        }
+    }
+    if failed {
+        return Err(io::Error::other("Wasmcop checks failed or were incomplete"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn require_hooks_and_preserve_distinct_exports() {
+        let list = "functions:\n  __ctverify_private_rand_v1() -> i32\n  __ctverify_probe_0_add()\n  __ctverify_probe_1_add()\nmemory: can use buffers\n";
+        assert_eq!(
+            calls(list).unwrap(),
+            ["__ctverify_probe_0_add()", "__ctverify_probe_1_add()"]
+        );
+        for bad in ["private_rand_v1", "probe_", "memory:", "add()"] {
+            let replacement = if bad == "add()" { "add(i32)" } else { "" };
+            assert!(calls(&list.replace(bad, replacement)).is_err());
+        }
+    }
+}

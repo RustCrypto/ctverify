@@ -69,7 +69,7 @@ pub(super) fn prepare(checks: &Path, generated: &Path, builds: &mut [Build]) -> 
     Ok(())
 }
 
-fn parse(text: &str, selected: Option<&str>) -> io::Result<Vec<Build>> {
+pub(super) fn parse(text: &str, selected: Option<&str>) -> io::Result<Vec<Build>> {
     let mut root = text.parse::<Table>().map_err(invalid)?;
     let named = root.remove("build");
     // An omitted profile setting runs once with Cargo's inherited value.
@@ -143,6 +143,12 @@ fn choices<T: PartialEq>(
 }
 
 impl Build {
+    /// Sampled backends select their own target. Never pass an unrelated
+    /// target's flags to its compiler or to host build scripts.
+    pub fn flags_for(&self, target: &str) -> Option<&[String]> {
+        self.flags.get(target).map(Vec::as_slice)
+    }
+
     fn apply(&mut self, mut settings: Table) -> io::Result<()> {
         // Narrow inherited flags before adding this build's own target settings.
         if let Some(value) = settings.remove("targets") {
