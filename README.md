@@ -38,7 +38,13 @@ failed or inconclusive builds at the end. Use `-v` for raw output or
 `ctverify` uses `cargo-checkct init` to generate a temporary workspace under
 `ctverify/target/` with the library's default features. Put submodules in
 `ctverify/driver/`. You can supply your own `ctverify/.cargo/config.toml` and
-`ctverify/rust-toolchain.toml`.
+`ctverify/rust-toolchain.toml`. The generated workspace starts with a copy of
+the library workspace's lockfile when present. Cargo resolves any additional
+driver dependencies in that copy.
+
+For crate-root items, put module declarations and imports in
+`ctverify/prelude.rs`. Relative `#[path]` attributes resolve from that file.
+`ctverify/build.rs`, if present, becomes the driver's build script.
 
 An existing `checkct/Cargo.toml` takes precedence. Use `cargo ctverify init`
 to create a persistent workspace for custom dependencies.
@@ -77,7 +83,19 @@ keep Cargo's defaults and environment overrides.
 
 `targets` replaces the generated target list. Move `build.target` out of
 your Cargo config when using it.
-Target flags append to the generated flags, preserving the linker settings.
+`rustflags` applies to all targets, including Wasm. Target-specific flags
+follow those common flags. Both preserve the generated linker settings.
+Set `alloc = true` to build `alloc` alongside `core` for BINSEC.
+
+`features` enables features of the library under test. Use
+`workspace-dependencies` for additional driver dependencies declared in
+the library's `[workspace.dependencies]`.
+
+```toml
+default-features = false
+features = ["hazmat"]
+workspace-dependencies = ["crypto-bigint", "zeroize"]
+```
 
 To test an unoptimized caller while keeping the library optimized, put
 that check in `ctverify/nlimbs.rs` and give it a separate build.
