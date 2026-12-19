@@ -97,6 +97,63 @@ fn wasmcop() {
 }
 
 #[test]
+#[ignore = "requires cargo-checkct, wasm32-unknown-unknown, Wasmcop, and Valgrind"]
+fn wasmcop_workspace() {
+    let dir = env::temp_dir().join(format!("ctverify-workspace-{}", std::process::id()));
+    let checks = dir.join("checkct");
+    fs::create_dir_all(checks.join("src")).unwrap();
+    fs::write(
+        dir.join("Cargo.toml"),
+        "[workspace]\nmembers = ['checkct']\nresolver = '3'\n[workspace.dependencies]\nrand_core = '0.10'\n",
+    )
+    .unwrap();
+    fs::write(
+        checks.join("Cargo.toml"),
+        r#"[package]
+        name = "driver"
+        version = "0.0.0"
+        edition = "2024"
+        [dependencies]
+        rand_core.workspace = true
+        rand_core_09 = { package = "rand_core", version = "0.9" }
+        rand_core_06 = { package = "rand_core", version = "0.6" }
+        "#,
+    )
+    .unwrap();
+    fs::write(
+        checks.join("src/main.rs"),
+        r#"#![no_std]
+        #![no_main]
+        #[cfg(ctverify_wasmcop)]
+        extern crate ctverify_macros as checkct_macros;
+        checkct_macros::wasmcop!();
+        #[checkct_macros::checkct]
+        pub fn add() {
+            core::hint::black_box(rng::PrivateRng.next_u32().wrapping_add(1));
+        }"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("cargo")
+            .current_dir(&dir)
+            .arg("generate-lockfile")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_cargo-ctverify"))
+        .args(["wasmcop", "--dir"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(!checks.join("Cargo.lock").exists());
+    fs::remove_dir_all(dir).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let results = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(results.matches("test result: ok").count(), 2, "{results}");
+}
+
+#[test]
 #[ignore = "requires cargo-checkct and Valgrind with Callgrind"]
 fn callgrind() {
     exercise("callgrind", "instruction counts differ");

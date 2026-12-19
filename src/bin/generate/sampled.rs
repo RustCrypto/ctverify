@@ -4,12 +4,24 @@ use super::{Workspace, callgrind, config, directory, generate, standalone, take_
 use std::{
     ffi::OsString,
     fs, io,
+    path::Path,
     process::{self, Command, ExitStatus},
 };
 
 pub(super) enum Backend<'a> {
     Wasmcop(&'a mut super::Output),
     Callgrind,
+}
+
+pub(super) fn cargo(dir: &Path, out: &Path) -> Command {
+    let mut cmd = Command::new("cargo");
+    cmd.current_dir(dir)
+        .env("CARGO_TARGET_DIR", out)
+        .env_remove("CARGO_BUILD_TARGET")
+        .env_remove("RUSTUP_TOOLCHAIN")
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS");
+    cmd
 }
 
 pub(super) fn run(mut args: Vec<OsString>, mut backend: Backend<'_>) -> io::Result<ExitStatus> {
@@ -31,7 +43,11 @@ pub(super) fn run(mut args: Vec<OsString>, mut backend: Backend<'_>) -> io::Resu
         return Err(io::Error::other("expected only --dir and --build"));
     }
     let checks = dir.join("ctverify");
-    if !standalone(&checks)? {
+    let has_standalone = standalone(&checks)?;
+    let workspace_driver = !has_standalone
+        && matches!(backend, Backend::Wasmcop(_))
+        && dir.join("checkct/Cargo.toml").is_file();
+    if !has_standalone && !workspace_driver {
         let root = std::path::absolute(&dir)?;
         let hint = if dir.as_os_str() == "." && root.ends_with("ctverify") && standalone(&root)? {
             "use `--dir ..` to select the parent crate"
@@ -44,6 +60,11 @@ pub(super) fn run(mut args: Vec<OsString>, mut backend: Backend<'_>) -> io::Resu
                 "could not find `ctverify/driver.rs` or `ctverify/config.toml` in `{}`\nhelp: {hint}",
                 root.display()
             ),
+        ));
+    }
+    if workspace_driver && selected.is_some() {
+        return Err(io::Error::other(
+            "--build requires a standalone ctverify driver",
         ));
     }
     let mut builds = config::load(&checks, selected.as_deref())?;
@@ -66,11 +87,17 @@ pub(super) fn run(mut args: Vec<OsString>, mut backend: Backend<'_>) -> io::Resu
     let generated = workspace.0.join("checkct");
     let host;
     let (triple, main, attribute) = match backend {
-        Backend::Wasmcop(_) => (
-            "wasm32-unknown-unknown",
-            include_str!("../../../templates/wasmcop.rs"),
-            include_str!("../../../templates/wasmcop_attr.rs"),
-        ),
+        Backend::Wasmcop(_) => {
+            fs::write(
+                generated.join("checkct_macros/src/wasmcop.rs"),
+                include_str!("../../../templates/wasmcop.rs"),
+            )?;
+            (
+                wasmcop::TARGET,
+                "#![no_std]\n#![no_main]\nmod driver;\ncheckct_macros::wasmcop!();\n",
+                include_str!("../../../templates/wasmcop_attr.rs"),
+            )
+        }
         Backend::Callgrind => {
             host = callgrind::host(&generated)?;
             (
@@ -91,19 +118,15 @@ pub(super) fn run(mut args: Vec<OsString>, mut backend: Backend<'_>) -> io::Resu
     // previous run's driver available for analysis.
     let out = workspace.0.join("build");
     let release = out.join(triple).join("release");
+    if let (true, Backend::Wasmcop(output)) = (workspace_driver, &mut backend) {
+        return wasmcop::workspace(&dir, &generated, &out, output);
+    }
     for build in builds {
         driver.configure(&build)?;
         for level in &build.opt_levels {
             for mode in &build.overflow_checks {
-                let mut cargo = Command::new("cargo");
-                cargo
-                    .current_dir(generated.join("driver"))
-                    .args(["rustc", "--release", "--bin", "driver", "--target", triple])
-                    .env("CARGO_TARGET_DIR", &out)
-                    .env_remove("CARGO_BUILD_TARGET")
-                    .env_remove("RUSTUP_TOOLCHAIN")
-                    .env_remove("RUSTFLAGS")
-                    .env_remove("CARGO_ENCODED_RUSTFLAGS");
+                let mut cargo = cargo(&generated.join("driver"), &out);
+                cargo.args(["rustc", "--release", "--bin", "driver", "--target", triple]);
                 let mut label = format!("{} {triple}", build.name);
                 if let Some(flags) = build.flags_for(triple) {
                     let flags = toml::Value::from(flags.to_vec());
