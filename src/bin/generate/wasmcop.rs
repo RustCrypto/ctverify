@@ -45,10 +45,19 @@ pub(super) fn workspace(
     ));
     let mut external = OsString::from("ctverify_macros=");
     external.push(dylib);
+
+    // cargo-checkct init creates a virtual workspace with a driver member.
+    // cargo rustc needs the package manifest, even with --bin driver.
+    let member = "checkct/driver/Cargo.toml";
+    let manifest = if dir.join(member).try_exists()? {
+        member
+    } else {
+        "checkct/Cargo.toml"
+    };
     let mut driver = super::sampled::cargo(dir, out);
     driver
         .env("CARGO_PROFILE_RELEASE_PANIC", "abort")
-        .args(["rustc", "--locked", "--manifest-path", "checkct/Cargo.toml"])
+        .args(["rustc", "--locked", "--manifest-path", manifest])
         .args(["--release", "--bin", "driver", "--target", TARGET])
         .args(["--", "--cfg", "ctverify_wasmcop", "--extern"])
         .arg(external);
