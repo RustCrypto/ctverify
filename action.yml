@@ -28,6 +28,11 @@ runs:
       env:
         BACKEND: ${{ inputs.backend }}
       run: |
+        # Match dtolnay/rust-toolchain in jobs that don't run it.
+        if [[ ! -v CARGO_TERM_COLOR && -z "${NO_COLOR:-}" ]]; then
+          echo "CARGO_TERM_COLOR=always" >> "$GITHUB_ENV"
+        fi
+
         case "$BACKEND" in
           binsec) prefix=ctverify ;;
           wasmcop|callgrind) prefix=ctverify-cli ;;
