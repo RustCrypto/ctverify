@@ -1,6 +1,64 @@
 //! Check Wasmer's native code for the paths exercised by Wasmcop.
 
-use std::{io, path::Path, process::Command};
+use std::{
+    env::consts,
+    ffi::OsString,
+    io,
+    path::Path,
+    process::{Command, ExitStatus},
+};
+
+pub(super) const TARGET: &str = "wasm32-unknown-unknown";
+
+/// Keep the checked-in driver's dependencies, workspace, and lockfile. Only
+/// the host proc macro comes from the generated project. Pass it to the
+/// driver alone so Cargo builds the library normally for wasm32.
+pub(super) fn workspace(
+    dir: &Path,
+    generated: &Path,
+    out: &Path,
+    display: &mut super::Output,
+) -> io::Result<ExitStatus> {
+    // Resolve both invocations from the library so rustup uses the same
+    // compiler for the proc macro and the driver, even with a pinned nightly
+    // and build-std settings under checkct/.
+    let mut macros = super::sampled::cargo(dir, out);
+    macros
+        .args([
+            "build",
+            "--release",
+            "-p",
+            "checkct_macros",
+            "--manifest-path",
+        ])
+        .arg(generated.join("Cargo.toml"));
+    display.prepare(&mut macros, None)?;
+    let status = macros.status()?;
+    if !status.success() {
+        return Ok(status);
+    }
+
+    let dylib = out.join("release").join(format!(
+        "{}checkct_macros{}",
+        consts::DLL_PREFIX,
+        consts::DLL_SUFFIX
+    ));
+    let mut external = OsString::from("ctverify_macros=");
+    external.push(dylib);
+    let mut driver = super::sampled::cargo(dir, out);
+    driver
+        .env("CARGO_PROFILE_RELEASE_PANIC", "abort")
+        .args(["rustc", "--locked", "--manifest-path", "checkct/Cargo.toml"])
+        .args(["--release", "--bin", "driver", "--target", TARGET])
+        .args(["--", "--cfg", "ctverify_wasmcop", "--extern"])
+        .arg(external);
+    display.prepare(&mut driver, Some(&format!("driver {TARGET}")))?;
+    let status = driver.status()?;
+    if status.success() {
+        check(&out.join(TARGET).join("release/driver.wasm"), display)?;
+    }
+    Ok(status)
+}
 
 /// Check Wasmcop, its runner, and Valgrind once before building any drivers.
 pub(super) fn doctor() -> io::Result<()> {

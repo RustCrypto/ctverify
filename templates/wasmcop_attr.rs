@@ -5,6 +5,12 @@ use quote::quote;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use syn::{ItemFn, parse_macro_input};
 
+/// Install the Wasmcop input hooks and panic handler in the driver crate.
+#[proc_macro]
+pub fn wasmcop(_: TokenStream) -> TokenStream {
+    include_str!("wasmcop.rs").parse().unwrap()
+}
+
 #[proc_macro_attribute]
 pub fn checkct(_: TokenStream, input: TokenStream) -> TokenStream {
     let mut function = parse_macro_input!(input as ItemFn);

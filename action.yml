@@ -131,7 +131,7 @@ runs:
       run: |
         if [[ "$BACKEND" == binsec && -f checkct/Cargo.toml ]]; then
           cd checkct
-        else
+        elif [[ -d ctverify ]]; then
           cd ctverify
         fi
         # Match the toolchain lookup in the generated workspace.

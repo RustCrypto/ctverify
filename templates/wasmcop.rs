@@ -1,9 +1,4 @@
-//! Wasmcop input hooks, adapted from RustCrypto/cargo-checkct#4.
-
-#![no_std]
-#![no_main]
-
-mod driver;
+// Wasmcop input hooks, adapted from RustCrypto/cargo-checkct#4.
 checkct_macros::rng!();
 
 #[link(wasm_import_module = "wasi_snapshot_preview1")]
