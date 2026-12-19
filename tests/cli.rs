@@ -38,6 +38,25 @@ fn version() {
 }
 
 #[test]
+fn callgrind_requires_distinct_cases_and_a_binary() {
+    let run = |cases: &str, command: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_cargo-ctverify"))
+            .env("PATH", "")
+            .args(["callgrind", "--function", "decode", "--cases", cases, "--"])
+            .args(command)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        String::from_utf8(out.stderr).unwrap()
+    };
+    for cases in ["KEY", "=1,2", "KEY=1", "KEY=1,", "KEY=1,1"] {
+        assert!(run(cases, &["missing"]).contains("--cases VAR="));
+    }
+    assert!(run("KEY=0,1", &[]).contains("--cases VAR="));
+    assert!(run("KEY=0,1", &["missing-binary", "--help"]).contains("missing-binary"));
+}
+
+#[test]
 fn missing_driver() {
     let error = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_cargo-ctverify"))
