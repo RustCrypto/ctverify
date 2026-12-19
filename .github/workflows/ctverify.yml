@@ -38,3 +38,15 @@ jobs:
           mv utils/cmov/checkct "$RUNNER_TEMP/cmov-checkct"
           cp -R tests/fixtures/ctverify utils/cmov/
           cargo ctverify run --dir utils/cmov --timeout 120
+
+  callgrind:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./
+        with:
+          backend: callgrind
+          setup-only: true
+      - run: cargo test --locked --test sampled -- callgrind --ignored

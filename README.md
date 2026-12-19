@@ -135,8 +135,20 @@ compares the execution count of each instruction in the driver executable
 across four secret seeds, keeping public inputs fixed. This can miss changes
 in instruction order, memory addresses, and code in shared libraries.
 
-Both sampling backends accept `--dir` and `--build` as for `run`. Each uses
-its own target, the selected profiles, and only the flags for that target.
+For an existing test binary, select the function to measure and supply two
+or more distinct cases. Each run sets the named environment variable and
+compares its instruction counts with the first case.
+
+```sh
+cargo ctverify callgrind --function my_crate::decode --cases TEST_KEY=0,1,2,15 \
+  -- "$binary" --exact --ignored decoder
+```
+
+As a Cargo test runner, use the same command ending in `--` and let Cargo
+append the executable and test arguments.
+
+When building drivers, both sampling backends accept `--dir` and `--build`.
+Each uses its own target, the selected profiles, and only the flags for that target.
 Matching samples do not prove constant-time execution.
 
 ## GitHub Actions
@@ -158,10 +170,12 @@ jobs:
 ```
 
 All backends accept `directory` (the library root) and `build`. Only BINSEC
-uses `checks` (default `control-flow,memory-access,dividend,divisor`) and
-`timeout` (default 120 seconds per entry point).
+uses `checks` (default `control-flow,memory-access,dividend,divisor`),
+`timeout` (default 120 seconds per entry point), and `jobs` (parallel analyses).
+Set `setup-only: true` to install the tools and run your own command.
 
-The action caches BINSEC and the `cargo-checkct` build separately. Both
+The action caches BINSEC and the `cargo-checkct` build separately. Set
+`require-binsec-cache: true` for jobs too short to build BINSEC on a miss. Both
 sampling backends install Valgrind and share a cached `cargo-checkct`
 binary. Wasmcop and its runner have their own cache.
 

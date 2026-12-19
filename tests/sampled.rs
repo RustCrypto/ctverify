@@ -158,3 +158,43 @@ fn wasmcop_workspace() {
 fn callgrind() {
     exercise("callgrind", "instruction counts differ");
 }
+
+// The child libtest process only enters the measured function if it received
+// one of the requested cases. A missing case must not yield an empty success.
+#[inline(never)]
+fn measure_case(value: u8) {
+    std::hint::black_box(value);
+}
+
+#[test]
+#[ignore = "run by callgrind_binary"]
+fn existing_test() {
+    if let Ok(case) = env::var("CTVERIFY_TEST_CASE") {
+        measure_case(case.parse().unwrap());
+    }
+}
+
+#[test]
+#[ignore = "requires Valgrind with Callgrind"]
+fn callgrind_binary() {
+    let run = |cases: &str| {
+        Command::new(env!("CARGO_BIN_EXE_cargo-ctverify"))
+            .args([
+                "callgrind",
+                "--function",
+                "sampled::measure_case",
+                "--cases",
+                cases,
+                "--",
+            ])
+            .arg(env::current_exe().unwrap())
+            .args(["--exact", "--ignored", "existing_test"])
+            .output()
+            .unwrap()
+    };
+    let ok = run("CTVERIFY_TEST_CASE=0,15");
+    assert!(ok.status.success(), "{ok:?}");
+    let failed = run("CTVERIFY_TEST_CASE=0,invalid");
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("CTVERIFY_TEST_CASE=invalid"));
+}

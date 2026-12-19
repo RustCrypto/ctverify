@@ -25,6 +25,11 @@ pub(super) fn cargo(dir: &Path, out: &Path) -> Command {
 }
 
 pub(super) fn run(mut args: Vec<OsString>, mut backend: Backend<'_>) -> io::Result<ExitStatus> {
+    if matches!(backend, Backend::Callgrind) {
+        if let Some(separator) = args.iter().position(|arg| arg == "--") {
+            return callgrind::existing(args, separator);
+        }
+    }
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!(
             "cargo ctverify {} [--dir PATH] [--build NAME]",
@@ -33,6 +38,8 @@ pub(super) fn run(mut args: Vec<OsString>, mut backend: Backend<'_>) -> io::Resu
         if matches!(backend, Backend::Wasmcop(_)) {
             println!("  -v, --verbose       Show the full Wasmcop output");
             println!("      --color <WHEN>  Color output: auto, always, or never");
+        } else {
+            println!("{}", callgrind::USAGE);
         }
         return Ok(ExitStatus::default());
     }

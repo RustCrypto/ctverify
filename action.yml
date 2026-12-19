@@ -17,6 +17,15 @@ inputs:
   checks:
     description: Comma-separated list of BINSEC checks
     default: control-flow,memory-access,dividend,divisor
+  jobs:
+    description: Number of parallel BINSEC analyses (defaults to the number of CPUs)
+    default: ''
+  require-binsec-cache:
+    description: Fail if the shared BINSEC cache is cold
+    default: 'false'
+  setup-only:
+    description: Install the selected tools without running ctverify
+    default: 'false'
 
 runs:
   using: composite
@@ -45,8 +54,23 @@ runs:
           echo "key=$prefix-$platform-$revision"
           echo "root=$RUNNER_TEMP/$prefix-cache"
           echo "platform=$platform"
+          echo "image=$ImageOS"
+          echo "ocaml-version=5.4.1"
+          echo "binsec-version=0.11.3"
+          echo "unisim-version=0.0.14"
           echo "wasmcop-version=0.1.0"
         } >> "$GITHUB_OUTPUT"
+
+    # Short jobs cannot afford a cold opam build. Match cargo-checkct's key
+    # and leave the actual download to its restore step.
+    - name: Require a cached BINSEC installation
+      if: inputs.backend == 'binsec' && inputs.require-binsec-cache == 'true'
+      uses: actions/cache/restore@main
+      with:
+        lookup-only: true
+        fail-on-cache-miss: true
+        path: ~/.cargo-checkct-opam
+        key: cargo-checkct-binsec-${{ runner.os }}-${{ runner.arch }}-${{ steps.build.outputs.image }}-ocaml-${{ steps.build.outputs.ocaml-version }}-binsec-${{ steps.build.outputs.binsec-version }}-unisim-${{ steps.build.outputs.unisim-version }}
 
     - name: Restore cargo-checkct cache
       id: cache
@@ -64,7 +88,9 @@ runs:
         CARGO_TARGET_DIR: ${{ steps.build.outputs.root }}/target
       with:
         setup-only: 'true'
-        binsec-version: '0.11.3'
+        ocaml-version: ${{ steps.build.outputs.ocaml-version }}
+        binsec-version: ${{ steps.build.outputs.binsec-version }}
+        unisim-archisec-version: ${{ steps.build.outputs.unisim-version }}
 
     # Both sampling backends need cargo-checkct init to generate the driver.
     - name: Install cargo-checkct without BINSEC
@@ -150,6 +176,7 @@ runs:
         fi
 
     - name: Run ctverify
+      if: inputs.setup-only != 'true'
       shell: bash
       env:
         BACKEND: ${{ inputs.backend }}
@@ -157,9 +184,13 @@ runs:
         BUILD: ${{ inputs.build }}
         TIMEOUT: ${{ inputs.timeout }}
         CHECKS: ${{ inputs.checks }}
+        JOBS: ${{ inputs.jobs }}
       run: |
         if [[ "$BACKEND" == binsec ]]; then
           args=(run --dir "$DIRECTORY" --timeout "$TIMEOUT" --checks "$CHECKS")
+          if [[ -n "$JOBS" ]]; then
+            args+=(--jobs "$JOBS")
+          fi
         else
           args=("$BACKEND" --dir "$DIRECTORY")
         fi
