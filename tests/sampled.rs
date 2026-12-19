@@ -99,12 +99,19 @@ fn wasmcop() {
 #[test]
 #[ignore = "requires cargo-checkct, wasm32-unknown-unknown, Wasmcop, and Valgrind"]
 fn wasmcop_workspace() {
+    // A package in the library workspace, then cargo-checkct's own workspace.
+    exercise_workspace("", "checkct");
+    exercise_workspace("checkct", "driver");
+}
+
+fn exercise_workspace(root: &str, member: &str) {
     let dir = env::temp_dir().join(format!("ctverify-workspace-{}", std::process::id()));
-    let checks = dir.join("checkct");
+    let workspace = dir.join(root);
+    let checks = workspace.join(member);
     fs::create_dir_all(checks.join("src")).unwrap();
     fs::write(
-        dir.join("Cargo.toml"),
-        "[workspace]\nmembers = ['checkct']\nresolver = '3'\n[workspace.dependencies]\nrand_core = '0.10'\n",
+        workspace.join("Cargo.toml"),
+        format!("[workspace]\nmembers = ['{member}']\nresolver = '3'\n[workspace.dependencies]\nrand_core = '0.10'\n"),
     )
     .unwrap();
     fs::write(
@@ -135,7 +142,7 @@ fn wasmcop_workspace() {
     .unwrap();
     assert!(
         Command::new("cargo")
-            .current_dir(&dir)
+            .current_dir(&workspace)
             .arg("generate-lockfile")
             .status()
             .unwrap()
