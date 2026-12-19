@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.2.1 (2026-12-18)
+### Added
+- Automatic lookup of BINSEC in the active opam switch when it is missing
+  from `PATH` ([#19])
+- Bare `cargo ctverify` runs backends in the order listed under `default`
+  in `ctverify/config.toml` ([#22])
+
+### Changed
+- Compact, colored output for BINSEC and Wasmcop by default, with `-v` for
+  raw output and `--color auto|always|never` for color selection ([#20], [#21])
+- Clearer errors for missing drivers and Wasmcop setup failures ([#22])
+
+[#19]: https://github.com/RustCrypto/ctverify/pull/19
+[#20]: https://github.com/RustCrypto/ctverify/pull/20
+[#21]: https://github.com/RustCrypto/ctverify/pull/21
+[#22]: https://github.com/RustCrypto/ctverify/pull/22
+
 ## 0.2.0 (2026-12-18)
 ### Added
 - Experimental `cargo ctverify wasmcop` and `cargo ctverify callgrind` commands
