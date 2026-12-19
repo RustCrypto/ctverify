@@ -20,14 +20,26 @@ fn invalid(msg: impl ToString) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg.to_string())
 }
 
+#[derive(Default)]
+pub(super) struct Config {
+    pub backends: Vec<String>,
+    builds: Vec<Build>,
+}
+
 pub(super) fn load(checks: &Path, selected: Option<&str>) -> io::Result<Vec<Build>> {
+    Ok(read(checks, selected)?.builds)
+}
+
+pub(super) fn read(checks: &Path, selected: Option<&str>) -> io::Result<Config> {
     let path = checks.join("config.toml");
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound && selected.is_none() => return Ok(vec![]),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && selected.is_none() => {
+            return Ok(Config::default());
+        }
         Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", path.display()))),
     };
-    parse(&text, selected).map_err(|e| invalid(format!("{}: {e}", path.display())))
+    parse_config(&text, selected).map_err(|e| invalid(format!("{}: {e}", path.display())))
 }
 
 /// Cargo reads parent configs automatically. Keep an existing full override
@@ -73,7 +85,24 @@ pub(super) fn prepare(checks: &Path, generated: &Path, builds: &mut [Build]) -> 
 }
 
 pub(super) fn parse(text: &str, selected: Option<&str>) -> io::Result<Vec<Build>> {
+    Ok(parse_config(text, selected)?.builds)
+}
+
+fn parse_config(text: &str, selected: Option<&str>) -> io::Result<Config> {
     let mut root = text.parse::<Table>().map_err(invalid)?;
+    let backends = match root.remove("default") {
+        Some(value) => value.try_into::<Vec<String>>().map_err(invalid)?,
+        None => Vec::new(),
+    };
+    for (i, backend) in backends.iter().enumerate() {
+        if !matches!(backend.as_str(), "binsec" | "wasmcop" | "callgrind") {
+            return Err(invalid(format!("unknown default backend {backend:?}")));
+        }
+        if backends[..i].contains(backend) {
+            return Err(invalid(format!("duplicate default backend {backend:?}")));
+        }
+    }
+
     let named = root.remove("build");
     // An omitted profile setting runs once with Cargo's inherited value.
     let mut defaults = Build {
@@ -119,7 +148,7 @@ pub(super) fn parse(text: &str, selected: Option<&str>) -> io::Result<Vec<Build>
             return Err(invalid(format!("unknown build {name:?}")));
         }
     }
-    Ok(builds)
+    Ok(Config { backends, builds })
 }
 
 fn opt_level(value: &Value) -> Option<String> {
@@ -406,6 +435,11 @@ mod tests {
     #[test]
     fn reject_invalid_settings_instead_of_skipping_checks() {
         for text in [
+            "default = 'binsec'",
+            "default = ['run']",
+            "default = ['binsec', 'init']",
+            "default = ['wasmcop', 'wasmcop']",
+            "build.baseline.default = ['binsec']",
             "target-list = ['arm']",
             "targets = []",
             "targets = ['a', 'a']",

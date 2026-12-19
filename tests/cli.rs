@@ -37,6 +37,87 @@ fn version() {
     );
 }
 
+#[test]
+fn missing_driver() {
+    let error = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_cargo-ctverify"))
+            .current_dir("tests/fixtures/ctverify")
+            .env("PATH", "")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        let msg = String::from_utf8(out.stderr).unwrap();
+        assert!(msg.starts_with("error: could not find"), "{msg}");
+        assert!(msg.contains("ctverify/driver.rs") && msg.contains("ctverify/config.toml"));
+        msg
+    };
+    assert!(error(&["wasmcop"]).contains("--dir .."));
+    let msg = error(&["callgrind", "--dir", "missing-crate"]);
+    assert!(msg.contains("missing-crate") && msg.contains("--dir <crate-root>"));
+}
+
+#[cfg(unix)]
+#[test]
+fn default_backends() {
+    use std::{env, fs, os::unix::fs::PermissionsExt, process};
+
+    let dir = env::temp_dir().join(format!("ctverify-defaults-{}", process::id()));
+    fs::create_dir(&dir).unwrap();
+    fs::create_dir(dir.join("ctverify")).unwrap();
+    let config = dir.join("ctverify/config.toml");
+    let run = |args: &[&str], code| {
+        let out = Command::new(env!("CARGO_BIN_EXE_cargo-ctverify"))
+            .current_dir(&dir)
+            .env_clear()
+            .env("PATH", &dir)
+            .arg("ctverify")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        String::from_utf8(out.stderr).unwrap()
+    };
+    assert!(run(&[], 2).contains("Usage:"));
+    fs::write(&config, "default = []").unwrap();
+    assert!(run(&[], 2).contains("Usage:"));
+
+    let missing = run(&["wasmcop"], 1);
+    assert!(missing.contains("`wasmcop` not found in PATH"), "{missing}");
+    assert!(missing.contains("help: "), "{missing}");
+    assert!(!dir.join("ctverify/target").exists());
+    assert!(run(&["callgrind"], 1).contains("could not run `cargo-checkct init`"));
+
+    // A persistent BINSEC workspace skips init. Sampling still needs it.
+    fs::create_dir(dir.join("checkct")).unwrap();
+    fs::write(dir.join("checkct/Cargo.toml"), "").unwrap();
+    let stub = dir.join("cargo-checkct");
+    fs::write(&stub, "#!/bin/sh\nprintf '%s\\n' \"$1\" >&2\nexit 23\n").unwrap();
+    fs::set_permissions(stub, fs::Permissions::from_mode(0o700)).unwrap();
+
+    fs::write(&config, "default = ['binsec', 'wasmcop']").unwrap();
+    let log = run(&[], 23);
+    assert!(log.contains("run\nctverify: wasmcop\n"), "{log}");
+    assert!(log.contains("`wasmcop` not found in PATH"), "{log}");
+    assert_eq!(run(&["run"], 23), "run\n");
+
+    let wasm = dir.join("wasmcop");
+    fs::write(
+        &wasm,
+        "#!/bin/sh\necho 'runner missing'\necho 'details' >&2\nexit 2\n",
+    )
+    .unwrap();
+    fs::set_permissions(wasm, fs::Permissions::from_mode(0o700)).unwrap();
+    let log = run(&["wasmcop"], 1);
+    assert!(log.contains("`wasmcop doctor` failed") && log.contains("runner missing\ndetails"));
+
+    fs::write(&config, "default = ['callgrind', 'binsec']").unwrap();
+    let log = run(&[], 1);
+    assert!(log.starts_with("ctverify: callgrind\ninit\n"), "{log}");
+    assert!(log.ends_with("ctverify: binsec\nrun\n"), "{log}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn run_falls_back_to_opam() {

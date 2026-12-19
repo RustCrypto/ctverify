@@ -32,11 +32,27 @@ pub(super) fn run(mut args: Vec<OsString>, mut backend: Backend<'_>) -> io::Resu
     }
     let checks = dir.join("ctverify");
     if !standalone(&checks)? {
-        return Err(io::Error::other("expected a standalone ctverify driver"));
+        let root = std::path::absolute(&dir)?;
+        let hint = if dir.as_os_str() == "." && root.ends_with("ctverify") && standalone(&root)? {
+            "use `--dir ..` to select the parent crate"
+        } else {
+            "run from the crate root or pass `--dir <crate-root>`"
+        };
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "could not find `ctverify/driver.rs` or `ctverify/config.toml` in `{}`\nhelp: {hint}",
+                root.display()
+            ),
+        ));
     }
     let mut builds = config::load(&checks, selected.as_deref())?;
     if builds.is_empty() {
         builds = config::parse("", None)?;
+    }
+
+    if matches!(backend, Backend::Wasmcop(_)) {
+        wasmcop::doctor()?;
     }
 
     let target = checks.join("target");

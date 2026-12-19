@@ -2,6 +2,30 @@
 
 use std::{io, path::Path, process::Command};
 
+/// Check Wasmcop, its runner, and Valgrind once before building any drivers.
+pub(super) fn doctor() -> io::Result<()> {
+    let report = Command::new("wasmcop").arg("doctor").output().map_err(|err| {
+        if err.kind() != io::ErrorKind::NotFound {
+            return io::Error::new(err.kind(), format!("could not run `wasmcop doctor`: {err}"));
+        }
+        let hint = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            "install both tools with `cargo install --locked --version '=0.1.0' --no-default-features wasmcop wasmcop-runner`"
+        } else {
+            "run this backend on x86-64 Linux with AVX2, or use `cargo ctverify run` for BINSEC"
+        };
+        io::Error::new(err.kind(), format!("`wasmcop` not found in PATH\nhelp: {hint}"))
+    })?;
+    if !report.status.success() {
+        return Err(io::Error::other(format!(
+            "`wasmcop doctor` failed ({})\n{}{}",
+            report.status,
+            String::from_utf8_lossy(&report.stdout),
+            String::from_utf8_lossy(&report.stderr),
+        )));
+    }
+    Ok(())
+}
+
 fn calls(list: &str) -> io::Result<Vec<&str>> {
     let mut lines = list.lines();
     if lines.next() != Some("functions:") {
