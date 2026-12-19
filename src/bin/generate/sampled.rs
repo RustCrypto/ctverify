@@ -76,7 +76,7 @@ pub(super) fn run(mut args: Vec<OsString>, mut backend: Backend<'_>) -> io::Resu
     }
     let mut builds = config::load(&checks, selected.as_deref())?;
     if builds.is_empty() {
-        builds = config::parse("", None)?;
+        builds.push(config::Build::baseline());
     }
 
     if matches!(backend, Backend::Wasmcop(_)) {
@@ -90,8 +90,7 @@ pub(super) fn run(mut args: Vec<OsString>, mut backend: Backend<'_>) -> io::Resu
         .join(format!("ctverify-{}", process::id()));
     fs::create_dir(&root)?;
     let workspace = Workspace(root);
-    let mut driver = generate(&workspace.0, &dir, &checks, None)?;
-    let generated = workspace.0.join("checkct");
+    let generated = generate(&workspace.0, &checks, None)?;
     let host;
     let (triple, main, attribute) = match backend {
         Backend::Wasmcop(_) => {
@@ -128,15 +127,17 @@ pub(super) fn run(mut args: Vec<OsString>, mut backend: Backend<'_>) -> io::Resu
     if let (true, Backend::Wasmcop(output)) = (workspace_driver, &mut backend) {
         return wasmcop::workspace(&dir, &generated, &out, output);
     }
+    let driver = super::Driver::new(generated, &dir)?;
     for build in builds {
         driver.configure(&build)?;
         for level in &build.opt_levels {
             for mode in &build.overflow_checks {
-                let mut cargo = cargo(&generated.join("driver"), &out);
+                let mut cargo = cargo(&driver.generated.join("driver"), &out);
                 cargo.args(["rustc", "--release", "--bin", "driver", "--target", triple]);
                 let mut label = format!("{} {triple}", build.name);
-                if let Some(flags) = build.flags_for(triple) {
-                    let flags = toml::Value::from(flags.to_vec());
+                let flags = build.flags_for(triple);
+                if !flags.is_empty() {
+                    let flags = toml::Value::from(flags);
                     cargo
                         .arg("--config")
                         .arg(format!("target.{triple}.rustflags={flags}"));

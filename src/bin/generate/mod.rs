@@ -2,6 +2,7 @@
 
 mod callgrind;
 mod config;
+mod manifest;
 mod output;
 mod sampled;
 mod wasmcop;
@@ -86,7 +87,8 @@ fn verify(mut args: Vec<OsString>, output: &mut Output) -> io::Result<ExitStatus
     let root = target.join(format!("ctverify-{}", process::id()));
     fs::create_dir(&root)?;
     let workspace = Workspace(root);
-    let mut driver = generate(&workspace.0, &dir, &checks, Some(&mut builds))?;
+    let generated = generate(&workspace.0, &checks, Some(&mut builds))?;
+    let driver = Driver::new(generated, &dir)?;
     args.splice(
         range,
         ["--dir".into(), workspace.0.clone().into_os_string()],
@@ -97,7 +99,7 @@ fn verify(mut args: Vec<OsString>, output: &mut Output) -> io::Result<ExitStatus
         cmd
     };
     if builds.is_empty() {
-        driver.select("driver.rs", true)?;
+        driver.select(&config::Build::baseline())?;
         return output.run(&mut command(), None);
     }
 
@@ -238,58 +240,63 @@ pub(super) fn default_backends() -> io::Result<Vec<String>> {
 struct Driver {
     generated: PathBuf,
     library: PathBuf,
-    explicit_target: bool,
-    last_default_features: Option<bool>,
+    manifest: manifest::Manifest,
 }
 
 impl Driver {
-    fn configure(&mut self, build: &config::Build) -> io::Result<()> {
+    // Sampling backends replace main.rs before we add the project's items.
+    fn new(generated: PathBuf, library: &Path) -> io::Result<Self> {
+        let library = library.canonicalize()?;
+        let manifest = manifest::Manifest::load(&library, &generated)?;
+        let checks = library.join("ctverify");
+        let driver = generated.join("driver");
+        if checks.join("build.rs").try_exists()? {
+            fs::copy(checks.join("build.rs"), driver.join("build.rs"))?;
+        }
+        let mut main = fs::OpenOptions::new()
+            .append(true)
+            .open(driver.join("src/main.rs"))?;
+        // The macro library is available even to handwritten #[checkct] drivers.
+        writeln!(main, "\nuse ctverify as _;")?;
+        let prelude = checks.join("prelude.rs");
+        if prelude.try_exists()? {
+            // Keep relative #[path] attributes anchored in the source tree.
+            writeln!(main, "include!({prelude:?});")?;
+        }
+        Ok(Self {
+            generated,
+            library,
+            manifest,
+        })
+    }
+
+    fn configure(&self, build: &config::Build) -> io::Result<()> {
         fs::write(
             self.generated.join(".cargo/config.toml"),
             build.cargo_config()?,
         )?;
-        self.select(&build.driver, build.default_features)
+        self.select(build)
     }
 
-    fn select(&mut self, name: &str, default_features: bool) -> io::Result<()> {
+    fn select(&self, build: &config::Build) -> io::Result<()> {
         let driver = self.generated.join("driver");
-        let source = self.library.join("ctverify").join(name);
+        let checks = self.library.join("ctverify");
+        let source = checks.join(&build.driver);
         fs::copy(&source, driver.join("src/driver.rs"))
             .map_err(|err| io::Error::new(err.kind(), format!("{}: {err}", source.display())))?;
 
-        // Cargo updates the existing path dependency and the shared lockfile
-        // only when the library's feature selection changes.
-        if self.last_default_features == Some(default_features) {
-            return Ok(());
-        }
-        let mut cargo = Command::new("cargo");
-        if self.explicit_target {
-            cargo.env_remove("CARGO_BUILD_TARGET");
-        }
-        cargo
-            .current_dir(&driver)
-            .env_remove("RUSTUP_TOOLCHAIN")
-            .args(["add", "--quiet", "--path"])
-            .arg(&self.library);
-        if !default_features {
-            cargo.arg("--no-default-features");
-        } else if self.last_default_features == Some(false) {
-            cargo.arg("--default-features");
-        }
-        if !cargo.status()?.success() {
-            return Err(io::Error::other("could not add the library under test"));
-        }
-        self.last_default_features = Some(default_features);
-        Ok(())
+        fs::write(
+            driver.join("Cargo.toml"),
+            self.manifest.render(&self.library, build)?,
+        )
     }
 }
 
 fn generate(
     root: &Path,
-    library: &Path,
     checks: &Path,
     builds: Option<&mut [config::Build]>,
-) -> io::Result<Driver> {
+) -> io::Result<PathBuf> {
     // `init` adds its parent crate to the driver. Make that the exact macro
     // library shipped with this CLI, even when running an unpublished revision.
     fs::create_dir(root.join("src"))?;
@@ -315,9 +322,6 @@ fn generate(
     }
 
     let generated = root.join("checkct");
-    let explicit_target = builds
-        .as_ref()
-        .is_none_or(|list| list.iter().any(|b| b.targets.is_some()));
     let sampled = builds.is_none();
     if let Some(builds) = builds {
         config::prepare(checks, &generated, builds)?;
@@ -337,12 +341,7 @@ fn generate(
         copy_modules(&checks.join("driver"), &driver.join("src/driver"))?;
     }
 
-    Ok(Driver {
-        generated,
-        library: library.canonicalize()?,
-        explicit_target,
-        last_default_features: None,
-    })
+    Ok(generated)
 }
 
 fn copy_modules(src: &Path, dst: &Path) -> io::Result<()> {

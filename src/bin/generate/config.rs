@@ -8,11 +8,15 @@ pub(super) struct Build {
     pub name: String,
     pub driver: String,
     pub default_features: bool,
+    pub features: Vec<String>,
+    pub workspace_dependencies: Vec<String>,
     pub targets: Option<Vec<String>>,
     pub opt_levels: Vec<Option<String>>,
     pub overflow_checks: Vec<Option<bool>>,
     driver_opt_level: Option<Value>,
     cargo_config: Table,
+    alloc: bool,
+    rustflags: Vec<String>,
     flags: BTreeMap<String, Vec<String>>,
 }
 
@@ -59,10 +63,9 @@ pub(super) fn prepare(checks: &Path, generated: &Path, builds: &mut [Build]) -> 
             .parse::<Table>()
             .map_err(invalid)?;
         if cargo.get("build").and_then(|v| v.get("target")).is_some() {
-            if builds
-                .iter()
-                .any(|b| b.targets.is_some() || !b.flags.is_empty())
-            {
+            if builds.iter().any(|b| {
+                b.targets.is_some() || !b.flags.is_empty() || !b.rustflags.is_empty() || b.alloc
+            }) {
                 return Err(invalid(format!(
                     "move build.target from {} to targets in ctverify/config.toml",
                     local.display()
@@ -84,6 +87,7 @@ pub(super) fn prepare(checks: &Path, generated: &Path, builds: &mut [Build]) -> 
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn parse(text: &str, selected: Option<&str>) -> io::Result<Vec<Build>> {
     Ok(parse_config(text, selected)?.builds)
 }
@@ -104,15 +108,7 @@ fn parse_config(text: &str, selected: Option<&str>) -> io::Result<Config> {
     }
 
     let named = root.remove("build");
-    // An omitted profile setting runs once with Cargo's inherited value.
-    let mut defaults = Build {
-        name: "default".into(),
-        driver: "driver.rs".into(),
-        default_features: true,
-        opt_levels: vec![None],
-        overflow_checks: vec![None],
-        ..Build::default()
-    };
+    let mut defaults = Build::baseline();
     defaults.apply(root)?;
 
     // With named builds the root is only a set of defaults, never an extra run.
@@ -185,6 +181,18 @@ fn choices<T: PartialEq>(
 }
 
 impl Build {
+    pub fn baseline() -> Self {
+        // An omitted profile setting runs once with Cargo's inherited value.
+        Self {
+            name: "default".into(),
+            driver: "driver.rs".into(),
+            default_features: true,
+            opt_levels: vec![None],
+            overflow_checks: vec![None],
+            ..Self::default()
+        }
+    }
+
     /// Apply the package override to the selected driver only. Sampling
     /// backends start from an empty table without BINSEC's linker settings.
     pub fn cargo_config(&self) -> io::Result<String> {
@@ -199,8 +207,12 @@ impl Build {
 
     /// Sampled backends select their own target. Never pass an unrelated
     /// target's flags to its compiler or to host build scripts.
-    pub fn flags_for(&self, target: &str) -> Option<&[String]> {
-        self.flags.get(target).map(Vec::as_slice)
+    pub fn flags_for(&self, target: &str) -> Vec<String> {
+        let mut flags = self.rustflags.clone();
+        if let Some(extra) = self.flags.get(target) {
+            flags.extend_from_slice(extra);
+        }
+        flags
     }
 
     fn apply(&mut self, mut settings: Table) -> io::Result<()> {
@@ -237,6 +249,16 @@ impl Build {
                         .as_bool()
                         .ok_or_else(|| invalid("expected a boolean for default-features"))?;
                 }
+                "features" => self.features = value.try_into().map_err(invalid)?,
+                "workspace-dependencies" => {
+                    self.workspace_dependencies = value.try_into().map_err(invalid)?;
+                }
+                "alloc" => {
+                    self.alloc = value
+                        .as_bool()
+                        .ok_or_else(|| invalid("expected a boolean for alloc"))?;
+                }
+                "rustflags" => self.rustflags = value.try_into().map_err(invalid)?,
                 "driver-opt-level" => {
                     opt_level(&value).ok_or_else(|| invalid("invalid driver-opt-level"))?;
                     self.driver_opt_level = Some(value);
@@ -292,19 +314,34 @@ impl Build {
             Some(v) => v.clone().try_into::<Vec<String>>().map_err(invalid)?,
             None => vec![],
         };
-        for (triple, flags) in &self.flags {
+        if self.alloc {
+            let crates = table(&mut config, "unstable")?
+                .get_mut("build-std")
+                .and_then(Value::as_array_mut)
+                .ok_or_else(|| invalid("expected an unstable.build-std array"))?;
+            if !crates.iter().any(|v| v.as_str() == Some("alloc")) {
+                crates.push(Value::from("alloc"));
+            }
+        }
+        for triple in self.flags.keys() {
             if !active.contains(triple) {
                 return Err(invalid(format!(
                     "rustflags for unselected target {triple:?}"
                 )));
             }
-            let target = table(table(&mut config, "target")?, triple)?;
+        }
+        for triple in active {
+            let flags = self.flags_for(&triple);
+            if flags.is_empty() {
+                continue;
+            }
+            let target = table(table(&mut config, "target")?, &triple)?;
             let args = target
                 .entry("rustflags")
                 .or_insert_with(|| Value::Array(vec![]));
             args.as_array_mut()
                 .ok_or_else(|| invalid("expected a rustflags array"))?
-                .extend(flags.iter().cloned().map(Value::String));
+                .extend(flags.into_iter().map(Value::String));
         }
         Ok(config)
     }
@@ -433,6 +470,53 @@ mod tests {
     }
 
     #[test]
+    fn common_flags_reach_native_and_sampled_builds() {
+        let template = r#"
+            build.target = ["x86", "arm"]
+            unstable.build-std = ["core", "panic_abort"]
+            target.x86.rustflags = ["-C", "linker=rust-lld"]
+        "#
+        .parse::<Table>()
+        .unwrap();
+        let builds = parse(
+            r#"
+            alloc = true
+            rustflags = ["--cfg", "example"]
+            target.arm.rustflags = ["-C", "target-feature=+neon"]
+            [build.full]
+            [build.minimal]
+            alloc = false
+            rustflags = []
+        "#,
+            None,
+        )
+        .unwrap();
+        let native = builds[0].render(&template).unwrap();
+        assert_eq!(
+            native["unstable"]["build-std"],
+            Value::from(vec!["core", "panic_abort", "alloc"])
+        );
+        assert_eq!(
+            native["target"]["x86"]["rustflags"],
+            Value::from(vec!["-C", "linker=rust-lld", "--cfg", "example"])
+        );
+        assert_eq!(
+            native["target"]["arm"]["rustflags"],
+            Value::from(vec!["--cfg", "example", "-C", "target-feature=+neon"])
+        );
+        assert_eq!(
+            builds[0].flags_for("wasm32-unknown-unknown"),
+            ["--cfg", "example"]
+        );
+        assert!(builds[0].cargo_config().unwrap().is_empty());
+        assert_eq!(
+            builds[1].render(&template).unwrap()["unstable"],
+            template["unstable"]
+        );
+        assert!(builds[1].flags_for("wasm32-unknown-unknown").is_empty());
+    }
+
+    #[test]
     fn reject_invalid_settings_instead_of_skipping_checks() {
         for text in [
             "default = 'binsec'",
@@ -448,6 +532,10 @@ mod tests {
             "driver = 'C:\\driver.rs'",
             "driver = 'config.toml'",
             "default-features = 'false'",
+            "features = 'test'",
+            "workspace-dependencies = [42]",
+            "alloc = 'true'",
+            "rustflags = '--cfg example'",
             "driver-opt-level = [0, 3]",
             "driver-opt-level = 4",
             "opt-level = 4",
